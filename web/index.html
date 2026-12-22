@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/status.css">
   <link rel="stylesheet" href="/editor.css">
   <script src="/editor.js" defer></script>
+  <script src="/conflicts.js" defer></script>
   <script src="/atlas.js" defer></script>
   <script src="/status.js" defer></script>
 </head>
@@ -18,6 +19,7 @@
     <a class="brand" href="/files"><span class="brand-mark" aria-hidden="true"></span>MySyncFiles</a>
     <nav>
       <a id="files-nav" class="nav-link" href="/files"><svg aria-hidden="true"><use href="/atlas-icons.svg#folder"></use></svg>Fichiers</a>
+      <a id="conflicts-nav" class="nav-link" href="/conflicts" hidden><svg aria-hidden="true"><use href="/atlas-icons.svg#warning"></use></svg>Conflits<span class="badge"><span id="conflicts-count"></span><span class="sr-only"> à résoudre</span></span></a>
       <a id="status-nav" class="nav-link" href="/status"><svg aria-hidden="true"><use href="/atlas-icons.svg#device"></use></svg>Statut de cet appareil</a>
     </nav>
     <div class="sidebar-bottom">
@@ -75,7 +77,7 @@
       <section id="explorer" class="explorer" aria-labelledby="listing-title" hidden>
         <div class="file-list">
           <nav id="breadcrumbs" class="breadcrumbs" aria-label="Chemin du dossier"></nav>
-          <div class="listing-heading"><h1 id="listing-title" tabindex="-1">Tous les fichiers</h1><button id="upload-add" class="primary" type="button" disabled><svg aria-hidden="true"><use href="/atlas-icons.svg#plus"></use></svg>Ajouter des fichiers</button><input id="upload-input" type="file" multiple hidden></div>
+          <div class="listing-heading"><h1 id="listing-title" tabindex="-1">Tous les fichiers</h1><button id="upload-add" class="primary" type="button" disabled><svg aria-hidden="true"><use href="/atlas-icons.svg#plus"></use></svg><span id="upload-add-label">Ajouter des fichiers</span></button></div>
           <div class="listing-meta"><p id="count" class="count" role="status" aria-live="polite"></p><span id="listing-status" role="status" aria-live="polite"></span></div>
           <div id="listing-message" class="listing-message" role="status" hidden></div>
           <div id="drop-target" class="drop-target">
@@ -85,7 +87,7 @@
           <div id="drop-overlay" class="drop-overlay" hidden><div class="drop-instruction"><svg class="drop-icon" aria-hidden="true"><use href="/atlas-icons.svg#download"></use></svg><h2>Déposez vos fichiers ici</h2><p id="drop-description"></p><p class="drop-destination"><svg class="directory" aria-hidden="true"><use href="/atlas-icons.svg#directory"></use></svg><span id="drop-path"></span></p><small>Échap pour annuler</small></div></div>
           </div>
         </div>
-        <button id="details-dismiss" class="panel-backdrop" type="button" tabindex="-1" aria-label="Fermer les détails" hidden></button>
+        <button id="details-dismiss" class="panel-backdrop" type="button" tabindex="-1" aria-label="Fermer le panneau" hidden></button>
         <aside id="details" class="details" aria-labelledby="detail-name" tabindex="-1" hidden>
           <div class="details-header"><span id="detail-heading">Détails du fichier</span><button id="details-close" class="icon-button" type="button" aria-label="Fermer les détails"><svg aria-hidden="true"><use href="/atlas-icons.svg#close"></use></svg></button></div>
           <div class="details-content" tabindex="0" role="group" aria-label="Informations du fichier">
@@ -96,6 +98,66 @@
           </div>
           <div class="details-footer"><button id="detail-edit" class="primary" type="button" hidden>Modifier le code</button><button id="detail-download" class="primary" type="button"><svg aria-hidden="true"><use href="/atlas-icons.svg#download"></use></svg>Télécharger</button><button id="detail-open" class="primary" type="button" hidden>Ouvrir le dossier</button></div>
         </aside>
+        <aside id="upload-panel" class="details wide" aria-labelledby="upload-heading" tabindex="-1" hidden>
+          <div class="details-header"><span id="upload-heading">Ajouter des fichiers</span><button id="upload-close" class="icon-button" type="button" aria-label="Fermer l’ajout de fichiers"><svg aria-hidden="true"><use href="/atlas-icons.svg#close"></use></svg></button></div>
+          <div class="details-content" tabindex="0" role="group" aria-label="Fichiers à envoyer">
+            <p class="upload-destination"><svg aria-hidden="true"><use href="/atlas-icons.svg#directory"></use></svg><span id="upload-destination"></span></p>
+            <div id="upload-zone" class="upload-zone"><svg aria-hidden="true"><use href="/atlas-icons.svg#plus"></use></svg><p>Glissez vos fichiers ici</p><button id="upload-browse" class="text-button" type="button">ou parcourir</button><input id="upload-input" type="file" multiple hidden></div>
+            <h2 id="upload-count" hidden></h2>
+            <ul id="upload-files" aria-labelledby="upload-count"></ul>
+          </div>
+          <div class="details-footer">
+            <p id="upload-message" role="status" aria-live="polite"></p>
+            <progress id="upload-progress" max="100" value="0" aria-label="Progression de l’envoi" hidden></progress>
+            <p id="upload-help" hidden>Pour autoriser l’envoi sur cet appareil : <code>mysync web-files enable-upload</code>, puis relancez le client. La lecture web doit aussi être activée.</p>
+            <p id="upload-manage-help" hidden>Pour autoriser le remplacement sur cet appareil : <code>mysync web-files enable-manage</code>, puis relancez le client. Vous pouvez aussi conserver les deux fichiers.</p>
+            <button id="upload-send" class="primary" type="button"></button><button id="upload-cancel" class="secondary" type="button" hidden>Annuler l’envoi</button>
+          </div>
+        </aside>
+      </section>
+      <section id="conflicts-page" class="explorer conflicts" aria-labelledby="conflicts-title" hidden>
+        <div id="conflicts-list" class="file-list">
+          <h1 id="conflicts-title" tabindex="-1">Conflits</h1>
+          <p id="conflicts-lead" class="lead" role="status" aria-live="polite"></p>
+          <div id="conflicts-message" class="listing-message" role="status" hidden></div>
+          <table id="conflicts-table" class="conflicts-table" hidden><caption class="sr-only">Versions mises de côté</caption><colgroup><col><col class="origin-column"><col class="modified-column"></colgroup><thead><tr><th scope="col">Fichier</th><th scope="col">Version écartée</th><th scope="col">Modifiée le</th></tr></thead><tbody id="conflicts-rows"></tbody></table>
+          <div id="conflicts-empty" class="empty" hidden><svg class="state-icon" aria-hidden="true"><use href="/atlas-icons.svg#check"></use></svg><h2 id="conflicts-empty-title">Aucun conflit</h2><p id="conflicts-empty-description"></p></div>
+          <p id="conflicts-note" class="conflicts-note" role="status" hidden></p>
+        </div>
+        <section id="conflict-compare" class="compare" aria-labelledby="compare-name" tabindex="-1" hidden>
+          <button id="compare-back" class="text-button" type="button"><svg aria-hidden="true"><use href="/atlas-icons.svg#left"></use></svg>Tous les conflits</button>
+          <header class="compare-heading"><h2 id="compare-name"></h2><p id="compare-path"></p></header>
+          <div id="compare-scroll" class="compare-scroll" tabindex="0" role="region" aria-label="Différences entre les deux versions">
+            <div class="compare-versions"><div><b>Sur le serveur</b><small id="compare-server"></small></div><div><b>Ma version</b><small id="compare-mine"></small></div></div>
+            <div id="compare-lines"></div>
+          </div>
+          <footer class="compare-footer">
+            <p class="conflict-error" role="alert" hidden></p>
+            <p class="conflict-help" hidden>Autorisez la gestion des fichiers avec <code>mysync web-files enable-manage</code>, puis relancez le client. Cette commande nécessite un client compatible et la lecture web activée.</p>
+            <p id="compare-hint"></p>
+            <div class="conflict-actions"><button class="secondary" type="button" data-resolution="keep_server">Garder le serveur</button><button class="secondary" type="button" data-resolution="keep_mine">Garder ma version</button><button class="primary" type="button" data-resolution="keep_both">Conserver les deux</button></div>
+          </footer>
+        </section>
+        <button id="conflict-dismiss" class="panel-backdrop" type="button" tabindex="-1" aria-label="Fermer le conflit" hidden></button>
+        <aside id="conflict-panel" class="details wide" aria-labelledby="conflict-name" tabindex="-1" hidden>
+          <div class="details-header"><span>Résoudre le conflit</span><button id="conflict-close" class="icon-button" type="button" aria-label="Fermer le conflit"><svg aria-hidden="true"><use href="/atlas-icons.svg#close"></use></svg></button></div>
+          <div class="details-content" tabindex="0" role="group" aria-label="Versions et choix">
+            <h2 id="conflict-name"></h2>
+            <p id="conflict-path" class="detail-path-label"></p>
+            <div class="versions"><div><b>Sur le serveur</b><span id="conflict-server-date"></span><span id="conflict-server-size"></span></div><div><b id="conflict-mine-title">Sur ce PC</b><span id="conflict-mine-date"></span><span id="conflict-mine-size"></span></div></div>
+            <p id="conflict-remark" class="conflicts-note" hidden></p>
+            <form id="conflict-form"><fieldset class="choices">
+              <legend class="sr-only">Version à conserver</legend>
+              <label class="choice"><input type="radio" name="resolution" value="keep_both"><span>Conserver les deux<small id="conflict-both-hint"></small></span></label>
+              <label class="choice"><input type="radio" name="resolution" value="keep_server"><span>Garder la version du serveur<small id="conflict-server-hint"></small></span></label>
+              <label class="choice"><input type="radio" name="resolution" value="keep_mine"><span><span id="conflict-mine-label">Garder ma version</span><small id="conflict-mine-hint"></small></span></label>
+            </fieldset></form>
+            <p class="conflict-error" role="alert" hidden></p>
+            <p class="conflict-help" hidden>Autorisez la gestion des fichiers avec <code>mysync web-files enable-manage</code>, puis relancez le client. Cette commande nécessite un client compatible et la lecture web activée.</p>
+          </div>
+          <div class="details-footer"><button id="conflict-confirm" class="primary" type="submit" form="conflict-form"></button></div>
+        </aside>
+        <p id="conflicts-progress" class="sr-only" role="status" aria-live="polite"></p>
       </section>
       <section id="status-panel" class="status-panel" aria-labelledby="status-title" hidden>
         <nav class="breadcrumbs" aria-label="Section">Appareil</nav><h1 id="status-title">Statut de cet appareil</h1>
@@ -125,7 +187,7 @@
       <h2 id="folder-title"></h2><p id="folder-description"></p>
       <div id="folder-name-field"><label for="folder-name">Nouveau nom</label><input id="folder-name" type="text" maxlength="255" autocomplete="off"></div>
       <p id="folder-error" role="alert" hidden></p>
-      <p id="folder-help" hidden>Autorisez la gestion des dossiers avec <code>mysync web-files enable-manage</code>, puis relancez le client. Cette commande nécessite un client compatible et la lecture web activée.</p>
+      <p id="folder-help" hidden>Autorisez la gestion des fichiers avec <code>mysync web-files enable-manage</code>, puis relancez le client. Cette commande nécessite un client compatible et la lecture web activée.</p>
       <div class="folder-buttons"><button id="folder-cancel" class="text-button" type="button">Annuler</button><button id="folder-confirm" class="primary" type="submit" disabled></button></div>
     </form>
   </dialog>
@@ -149,11 +211,5 @@
     <p>Entrée reprend automatiquement l’indentation. Les parenthèses, crochets et guillemets se ferment à la saisie. Ctrl+clic ajoute un curseur ; Alt+glisser sélectionne un rectangle.</p>
   </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden><svg aria-hidden="true"><use href="/atlas-icons.svg#download"></use></svg><span id="toast-message"></span><button id="download-cancel" class="text-button" type="button" hidden>Annuler</button><button id="toast-close" class="icon-button" type="button" aria-label="Fermer le message"><svg aria-hidden="true"><use href="/atlas-icons.svg#close"></use></svg></button></div>
-  <section id="upload-status" class="upload-status" aria-label="Envoi de fichiers" hidden>
-    <div class="upload-status-heading"><p id="upload-message" role="status" aria-live="polite"></p><button id="upload-cancel" class="text-button" type="button">Annuler</button><button id="upload-close" class="icon-button" type="button" aria-label="Fermer le suivi d’envoi" hidden><svg aria-hidden="true"><use href="/atlas-icons.svg#close"></use></svg></button></div>
-    <p id="upload-destination"></p><progress id="upload-progress" max="100" value="0" aria-label="Progression de l’envoi"></progress>
-    <ul id="upload-results" aria-label="Résultats des envois" hidden></ul>
-    <p id="upload-help" hidden>Pour autoriser l’envoi sur cet appareil : <code>mysync web-files enable-upload</code>, puis relancez le client. La lecture web doit aussi être activée.</p>
-  </section>
 </body>
 </html>

@@ -3,7 +3,7 @@
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 pub const PORT: u16 = 47831;
 pub const MAX_TICKET_BYTES: usize = 2048;
@@ -32,6 +32,34 @@ pub fn origin(server: &str) -> Result<String> {
     Ok(url.origin().ascii_serialization())
 }
 
+pub(crate) fn sign_ticket(
+    domain: &[u8],
+    claims: &impl Serialize,
+    key: &SigningKey,
+) -> Result<String> {
+    let bytes = serde_json::to_vec(claims)?;
+    let signature = key.sign(&[domain, &bytes].concat());
+    let ticket = format!("{}.{}", B64.encode(bytes), B64.encode(signature.to_bytes()));
+    ensure!(ticket.len() <= MAX_TICKET_BYTES, "ticket_too_large");
+    Ok(ticket)
+}
+
+pub(crate) fn open_ticket<T: DeserializeOwned>(
+    domain: &[u8],
+    ticket: &str,
+    key: &VerifyingKey,
+) -> Result<T> {
+    ensure!(ticket.len() <= MAX_TICKET_BYTES, "ticket_too_large");
+    let (payload, signature) = ticket
+        .split_once('.')
+        .ok_or_else(|| anyhow::anyhow!("invalid_ticket"))?;
+    let bytes = B64.decode(payload)?;
+    let signature = Signature::from_slice(&B64.decode(signature)?)?;
+    // Authenticate the original bytes before parsing any claims.
+    key.verify_strict(&[domain, &bytes].concat(), &signature)?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Challenge {
@@ -48,23 +76,11 @@ pub struct Challenge {
 
 impl Challenge {
     pub fn sign(&self, key: &SigningKey) -> Result<String> {
-        let bytes = serde_json::to_vec(self)?;
-        let signature = key.sign(&[DOMAIN, &bytes].concat());
-        let ticket = format!("{}.{}", B64.encode(bytes), B64.encode(signature.to_bytes()));
-        ensure!(ticket.len() <= MAX_TICKET_BYTES, "ticket_too_large");
-        Ok(ticket)
+        sign_ticket(DOMAIN, self, key)
     }
 
     pub fn verify(ticket: &str, key: &VerifyingKey, audience: &str, time: i64) -> Result<Self> {
-        ensure!(ticket.len() <= MAX_TICKET_BYTES, "ticket_too_large");
-        let (payload, signature) = ticket
-            .split_once('.')
-            .ok_or_else(|| anyhow::anyhow!("invalid_ticket"))?;
-        let bytes = B64.decode(payload)?;
-        let signature = Signature::from_slice(&B64.decode(signature)?)?;
-        // Authenticate the original bytes before parsing any claims.
-        key.verify_strict(&[DOMAIN, &bytes].concat(), &signature)?;
-        let claims: Self = serde_json::from_slice(&bytes)?;
+        let claims: Self = open_ticket(DOMAIN, ticket, key)?;
         ensure!(
             claims.version == 1
                 && matches!(

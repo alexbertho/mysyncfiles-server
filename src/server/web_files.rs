@@ -1,4 +1,5 @@
 //! Scoped browser access. Status, reading and uploading have separate authority.
+pub(super) mod conflicts;
 mod directories;
 pub(super) mod editor;
 mod uploads;
@@ -44,6 +45,7 @@ pub(super) fn router() -> Router<Arc<ServerState>> {
         .route("/v1/web/files/pdf", get(pdf))
         .merge(uploads::router())
         .merge(directories::router())
+        .merge(conflicts::router())
         .merge(editor::router())
 }
 
