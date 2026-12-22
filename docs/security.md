@@ -8,6 +8,8 @@ Les fichiers et SQLite sont en clair sur le serveur. L'opérateur du serveur et 
 
 Le serveur arbitre les révisions ; le client conserve dans `.mysync-conflicts/` les versions locales écartées. Les liens symboliques sont refusés sur le miroir, et les chemins restent confinés pendant les transferts. Les détails de synchronisation sont dans l'[architecture](architecture.md) et le [fonctionnement du client](client.md).
 
+La [page Conflits](web-files.md#resoudre-les-conflits) étend deux consentements locaux. Avec `web-files enable`, l'application web servie par l'origine configurée peut aussi lire les copies de `.mysync-conflicts/` de ce PC, et uniquement elles ; leur contenu n'est pas envoyé au serveur par l'application, mais une application web compromise pourrait le faire. Avec `web-files enable-manage`, elle peut les supprimer ou les replacer dans le miroir. Désactiver ces consentements pour l'empêcher. Une version remplacée par un envoi web est conservée en clair sur le serveur dans la limite d'un quota ; cela ne constitue ni un historique ni une sauvegarde.
+
 ## Distribution et exploitation
 
 Les réponses de l'API sont signées par une clé serveur Ed25519 épinglée lors de l'installation et liée à chaque requête fraîche. Les tailles et hashes de fichiers sont ainsi authentifiés indépendamment du proxy TLS ; les téléchargements doivent correspondre à ces métadonnées. La clé publique est transmise directement par l'administrateur. Voir le [protocole et la migration des profils existants](device-auth.md#authenticite-des-reponses-et-migration).

@@ -1,4 +1,5 @@
-//! Browser uploads are create-only, bound to one cookie and one write grant.
+//! Browser uploads bound to one cookie and one write grant. They only create
+//! files, unless the revision to replace is given under the management grant.
 use super::*;
 use crate::{
     model::{Entry, UploadProgress},
@@ -92,16 +93,40 @@ struct NewUpload {
     path: String,
     size: i64,
     sha256: String,
+    /// Explicit request to replace exactly this version of an existing file.
+    #[serde(default)]
+    replace_revision: Option<i64>,
 }
 
-fn available(db: &Connection, path: &str) -> Result<i64, ApiError> {
+/// Revision on which the new file must be based.
+pub(super) fn available(
+    db: &Connection,
+    path: &str,
+    replace: Option<i64>,
+) -> Result<i64, ApiError> {
     server::check_path_namespace(db, path)
         .map_err(|_| failure(StatusCode::CONFLICT, "path_conflict"))?;
     let entry = server::stored_entry(db, path).map_err(ApiError::internal)?;
-    if entry.as_ref().is_some_and(|e| !e.public.deleted) {
-        return Err(failure(StatusCode::CONFLICT, "file_exists"));
+    let live = entry.as_ref().is_some_and(|e| !e.public.deleted);
+    let revision = entry.map(|e| e.public.revision).unwrap_or(0);
+    match replace {
+        None if live => Err(failure(StatusCode::CONFLICT, "file_exists")),
+        Some(expected) if !live || expected != revision => {
+            Err(failure(StatusCode::CONFLICT, "revision_changed"))
+        }
+        _ => Ok(revision),
     }
-    Ok(entry.map(|e| e.public.revision).unwrap_or(0))
+}
+
+/// The upload is based on the live version. Creations are always based on an
+/// absent or deleted file, and revisions are never reused: only an upload which
+/// explicitly named this version when it began can still match it.
+fn replaced(
+    db: &Connection,
+    upload: &server::UploadRow,
+) -> Result<Option<server::StoredEntry>, ApiError> {
+    let entry = server::stored_entry(db, &upload.path).map_err(ApiError::internal)?;
+    Ok(entry.filter(|e| !e.public.deleted && e.public.revision == upload.base_revision))
 }
 
 async fn begin(
@@ -120,7 +145,11 @@ async fn begin(
         let mut db = state.db.lock().unwrap();
         let tx = db.transaction().map_err(ApiError::internal)?;
         let (session, grant_id, device) = grant(&tx, &headers)?;
-        let base = available(&tx, &input.path)?;
+        if input.replace_revision.is_some() {
+            // Consent to add files was never consent to overwrite one.
+            super::directories::grant(&tx, &headers)?;
+        }
+        let base = available(&tx, &input.path, input.replace_revision)?;
         let pending: i64 = tx.query_row("SELECT COUNT(*) FROM uploads WHERE device_id=?1", [device], |r| r.get(0)).map_err(ApiError::internal)?;
         let local: i64 = tx.query_row("SELECT COUNT(*) FROM web_file_uploads WHERE session_hash=?1", [&session], |r| r.get(0)).map_err(ApiError::internal)?;
         if pending >= server::MAX_UPLOAD_SESSIONS_PER_DEVICE || local >= 4 {
@@ -170,10 +199,34 @@ mod tests {
                 path: path.into(),
                 size: content.len() as i64,
                 sha256: crate::auth_protocol::hash(content),
+                replace_revision: None,
             }),
         )
         .await
         .map(|r| r.0)
+    }
+    async fn replace(
+        f: &Fixture,
+        headers: &HeaderMap,
+        path: &str,
+        revision: i64,
+        content: &[u8],
+    ) -> Result<String, ApiError> {
+        let id = begin(
+            State(f.state.clone()),
+            headers.clone(),
+            Json(NewUpload {
+                path: path.into(),
+                size: content.len() as i64,
+                sha256: crate::auth_protocol::hash(content),
+                replace_revision: Some(revision),
+            }),
+        )
+        .await?
+        .0
+        .id;
+        part(f, headers, &id, 0, content).await?;
+        Ok(id)
     }
     async fn part(
         f: &Fixture,
@@ -378,6 +431,79 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn replacement_is_explicit_revision_checked_and_keeps_the_previous_version() -> Result<()>
+    {
+        let f = Fixture::new()?;
+        let a = writer(&f).await?;
+        f.state
+            .db
+            .lock()
+            .unwrap()
+            .execute("UPDATE meta SET value=1 WHERE key='generation'", [])?;
+        f.entry("dir/a.txt", b"first")?;
+        let content = |path: &str| -> Result<Vec<u8>> {
+            let entry = server::stored_entry(&f.state.db.lock().unwrap(), path)?.unwrap();
+            Ok(std::fs::read(
+                f.state.data_dir.join("blobs").join(entry.blob.unwrap()),
+            )?)
+        };
+        // Consent to add files is not consent to overwrite them.
+        assert_eq!(
+            replace(&f, &a, "dir/a.txt", 1, b"x").await.unwrap_err().1,
+            "files_manage_required"
+        );
+        f.grant(&a, "files.manage").await?;
+        for (path, revision) in [("dir/a.txt", 2), ("dir/a.txt", 0), ("absent.txt", 1)] {
+            assert_eq!(
+                replace(&f, &a, path, revision, b"x").await.unwrap_err().1,
+                "revision_changed"
+            );
+        }
+        assert_eq!(
+            replace(&f, &a, "dir", 1, b"x").await.unwrap_err().1,
+            "path_conflict"
+        );
+        let first = checked(replace(&f, &a, "dir/a.txt", 1, b"second").await)?;
+        let second = checked(replace(&f, &a, "dir/a.txt", 1, b"third").await)?;
+        let entry = checked(finish(&f, &a, &first).await)?;
+        assert!(entry.revision > 1);
+        assert_eq!(content("dir/a.txt")?, b"second");
+        // The version changed after this transfer began: nothing is replaced,
+        // and nothing is set aside.
+        assert_eq!(finish(&f, &a, &second).await.unwrap_err().1, "file_exists");
+        assert_eq!(content("dir/a.txt")?, b"second");
+        let store = f.state.data_dir.join(".mysync-conflicts/replaced/dir");
+        let copies: Vec<_> = std::fs::read_dir(&store)?.collect::<std::io::Result<_>>()?;
+        assert_eq!(copies.len(), 1);
+        assert_eq!(std::fs::read(copies[0].path())?, b"first");
+        let _ = checked(cancel(State(f.state.clone()), Path(second), a.clone()).await)?;
+        // Authority is checked again when publishing.
+        let id = checked(replace(&f, &a, "dir/a.txt", entry.revision, b"third").await)?;
+        f.state
+            .db
+            .lock()
+            .unwrap()
+            .execute("UPDATE web_file_manage_grants SET expires_at=1", [])?;
+        assert_eq!(
+            finish(&f, &a, &id).await.unwrap_err().1,
+            "files_manage_required"
+        );
+        f.grant(&a, "files.manage").await?;
+        // Without a preserved copy there is no replacement.
+        std::fs::remove_dir_all(f.state.data_dir.join(".mysync-conflicts"))?;
+        std::fs::write(f.state.data_dir.join(".mysync-conflicts"), b"")?;
+        assert_eq!(
+            finish(&f, &a, &id).await.unwrap_err().0,
+            StatusCode::INSUFFICIENT_STORAGE
+        );
+        assert_eq!(content("dir/a.txt")?, b"second");
+        std::fs::remove_file(f.state.data_dir.join(".mysync-conflicts"))?;
+        checked(finish(&f, &a, &id).await)?;
+        assert_eq!(content("dir/a.txt")?, b"third");
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn expiry_logout_revocation_and_quotas_stop_pending_uploads() -> Result<()> {
         let f = Fixture::new()?;
         let a = writer(&f).await?;
@@ -523,7 +649,13 @@ async fn commit(
                 size,
                 |db| {
                     owned(db, &headers, &id)?;
-                    available(db, &upload.path)?;
+                    if let Some(entry) = replaced(db, &upload)? {
+                        super::directories::grant(db, &headers)?;
+                        available(db, &upload.path, Some(upload.base_revision))?;
+                        super::conflicts::preserve_replaced(&state, &entry)?;
+                    } else {
+                        available(db, &upload.path, None)?;
+                    }
                     // Delete ownership in the same transaction that publishes the file.
                     db.execute("DELETE FROM uploads WHERE id=?1", [&id])
                         .map_err(ApiError::internal)?;

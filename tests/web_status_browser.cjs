@@ -79,11 +79,11 @@ async function run(type, name) {
       }
       await context.route(`${origin}/**`, async route => {
         const url = new URL(route.request().url());
-        const files = {"/editor.js": ["editor.js", "text/javascript"], "/editor.css": ["editor.css", "text/css"], "/status": ["index.html", "text/html"], "/status.js": ["status.js", "text/javascript"], "/status.css": ["status.css", "text/css"], "/atlas.js": ["atlas.js", "text/javascript"], "/atlas-icons.svg": ["atlas-icons.svg", "image/svg+xml"], "/atlas-brand.png": ["atlas-brand.png", "image/png"], "/atlas-brand-dark.png": ["atlas-brand-dark.png", "image/png"]};
+        const files = {"/editor.js": ["editor.js", "text/javascript"], "/editor.css": ["editor.css", "text/css"], "/status": ["index.html", "text/html"], "/status.js": ["status.js", "text/javascript"], "/status.css": ["status.css", "text/css"], "/atlas.js": ["atlas.js", "text/javascript"], "/conflicts.js": ["conflicts.js", "text/javascript"], "/atlas-icons.svg": ["atlas-icons.svg", "image/svg+xml"], "/atlas-brand.png": ["atlas-brand.png", "image/png"], "/atlas-brand-dark.png": ["atlas-brand-dark.png", "image/png"]};
         if (files[url.pathname]) {
           const [file, contentType] = files[url.pathname];
           await route.fulfill({contentType, headers: {"Content-Security-Policy": csp, "Cache-Control": "no-store"}, body: fs.readFileSync(path.join(root, file))});
-        } else if (url.pathname === "/v1/web/files/session") {
+        } else if (["/v1/web/files/session", "/v1/web/conflicts"].includes(url.pathname)) {
           await route.fulfill({status: 401, json: {error: "session_expired"}});
         } else if (url.pathname === "/v1/web/status/challenges") {
           challenges++;

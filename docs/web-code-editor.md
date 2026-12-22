@@ -93,7 +93,9 @@ la nouvelle révision. Une réponse ancienne ne confirme jamais un nouveau texte
 Une modification concurrente bloque la sauvegarde et l’exécution. Le brouillon
 reste dans l’éditeur et peut être téléchargé. Le serveur conserve également la
 version refusée dans son dossier privé `.mysync-conflicts/`, avec un quota de
-64 Mio et 4096 fichiers pour les conflits web. Si cette conservation échoue ou dépasse le quota,
+64 Mio et 4096 fichiers pour les conflits web. Elle se compare et se résout
+ensuite depuis la page [Conflits](web-files.md#resoudre-les-conflits), ce qui
+libère son espace. Si cette conservation échoue ou dépasse le quota,
 le brouillon reste dans le navigateur et l’erreur est affichée. Les conflits du
 client de synchronisation continuent d’utiliser son propre `.mysync-conflicts/`.
 Il n’y a pas d’historique des écrasements ordinaires.

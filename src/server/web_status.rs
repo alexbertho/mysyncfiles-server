@@ -214,6 +214,7 @@ pub(super) async fn middleware(
             );
         let edit = request.method() == axum::http::Method::PUT
             && request.uri().path() == "/v1/web/editor/file";
+        let lookup = request.uri().path() == "/v1/web/files/lookup";
         let (parts, body) = request.into_parts();
         let bytes = to_bytes(
             body,
@@ -223,6 +224,8 @@ pub(super) async fn middleware(
                 crate::model::UPLOAD_CHUNK_BYTES as usize
             } else if directory {
                 32 * 1024
+            } else if lookup {
+                super::web_files::conflicts::LOOKUP_BYTES
             } else {
                 MAX_JSON_BYTES
             },

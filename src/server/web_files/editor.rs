@@ -9,9 +9,27 @@ use crate::{
 use axum::{Extension, body::Bytes, extract::DefaultBodyLimit};
 use std::io::Write;
 
-struct EditFile {
-    path: std::path::PathBuf,
-    file: std::fs::File,
+/// Content waiting to be published, removed unless a commit renamed it.
+pub(super) struct EditFile {
+    pub path: std::path::PathBuf,
+    pub file: std::fs::File,
+}
+impl EditFile {
+    pub fn create(state: &ServerState) -> Result<Self, ApiError> {
+        // UUID names participate in the server's existing crash recovery.
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = state
+            .data_dir
+            .join("tmp")
+            .join(uuid::Uuid::new_v4().to_string());
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(ApiError::internal)?;
+        Ok(Self { path, file })
+    }
 }
 impl Drop for EditFile {
     fn drop(&mut self) {
@@ -189,14 +207,15 @@ fn preserve(state: &ServerState, input: &Edit) -> Result<(), ApiError> {
     let mirror = crate::local_fs::Mirror::open(&state.data_dir).map_err(ApiError::internal)?;
     let mut total = input.content.len() as u64;
     let mut count = 0usize;
-    let issues = mirror
-        .visit_files(true, |_, file| {
+    // Files replaced by uploads have their own budget in a separate store.
+    let complete = mirror
+        .visit_conflicts("web", |_, file| {
             total = total.saturating_add(file.metadata()?.len());
             count += 1;
             Ok(())
         })
         .map_err(ApiError::internal)?;
-    if !issues.is_empty() || total > 64 * 1024 * 1024 || count >= 4096 {
+    if !complete || total > 64 * 1024 * 1024 || count >= 4096 {
         return Err(failure(
             StatusCode::INSUFFICIENT_STORAGE,
             "conflict_storage_full",
@@ -228,19 +247,7 @@ async fn save(
     state
         .blocking(move |state| {
             grant(&state.db.lock().unwrap(), &headers, "files.edit")?;
-            // UUID names participate in the server's existing crash recovery.
-            use std::os::unix::fs::OpenOptionsExt;
-            let path = state
-                .data_dir
-                .join("tmp")
-                .join(uuid::Uuid::new_v4().to_string());
-            let file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)
-                .map_err(ApiError::internal)?;
-            let mut temp = EditFile { path, file };
+            let mut temp = EditFile::create(&state)?;
             temp.file
                 .write_all(input.content.as_bytes())
                 .map_err(ApiError::internal)?;

@@ -18,7 +18,7 @@ pub(super) fn router() -> Router<Arc<ServerState>> {
         )
 }
 
-fn grant(db: &Connection, headers: &HeaderMap) -> Result<FileSession, ApiError> {
+pub(super) fn grant(db: &Connection, headers: &HeaderMap) -> Result<FileSession, ApiError> {
     let session = authorize(db, headers)?;
     let browser = web_status::named_session(db, headers, COOKIE)?;
     let accepted: bool = db.query_row(

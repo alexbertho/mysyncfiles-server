@@ -87,6 +87,7 @@ async function run(type,name) {
     await context.route("http://127.0.0.1:47831/**",async route=>{
       const headers={"Access-Control-Allow-Origin":origin,"Access-Control-Allow-Headers":"X-MySync-Bridge, X-MySync-Challenge","Access-Control-Allow-Private-Network":"true"};
       if(route.request().method()==="OPTIONS") {await route.fulfill({status:204,headers});return;}
+      if(route.request().url().endsWith("/v1/conflicts")) {await route.fulfill({headers,json:{conflicts:[],complete:true}});return;}
       if(mode==="denied" || mode==="offline") {await route.abort();return;}
       if(mode==="waiting") {await new Promise(resolve=>setTimeout(resolve,4500));await route.fulfill({status:401,headers,json:{error:"challenge_required"}}).catch(()=>{});return;}
       if(!route.request().headers()["x-mysync-challenge"]) {await route.fulfill({status:401,headers,json:{error:"challenge_required"}});return;}
@@ -115,7 +116,7 @@ async function run(type,name) {
       await route.fulfill({headers,json:{device_name:"Local impostor",challenge_id:"wrong"}});
     });
     if(mode==="denied")await page.addInitScript(()=>{navigator.permissions.query=async()=>({state:"denied"});});
-    const assets={"/editor":["index.html","text/html"],"/editor.js":["editor.js","text/javascript"],"/editor.css":["editor.css","text/css"],"/files":["index.html","text/html"],"/status":["index.html","text/html"],"/atlas.js":["atlas.js","text/javascript"],"/status.js":["status.js","text/javascript"],"/status.css":["status.css","text/css"],"/atlas-icons.svg":["atlas-icons.svg","image/svg+xml"],"/atlas-brand.png":["atlas-brand.png","image/png"],"/atlas-brand-dark.png":["atlas-brand-dark.png","image/png"]};
+    const assets={"/editor":["index.html","text/html"],"/editor.js":["editor.js","text/javascript"],"/conflicts.js":["conflicts.js","text/javascript"],"/editor.css":["editor.css","text/css"],"/files":["index.html","text/html"],"/status":["index.html","text/html"],"/atlas.js":["atlas.js","text/javascript"],"/status.js":["status.js","text/javascript"],"/status.css":["status.css","text/css"],"/atlas-icons.svg":["atlas-icons.svg","image/svg+xml"],"/atlas-brand.png":["atlas-brand.png","image/png"],"/atlas-brand-dark.png":["atlas-brand-dark.png","image/png"]};
     await context.route(`${origin}/**`,async route=>{
       const url=new URL(route.request().url());
       if(assets[url.pathname]) {
@@ -138,6 +139,19 @@ async function run(type,name) {
       if(writeAuthorized && writeExpires>now())deadlines.push(writeExpires);
       if(manageAuthorized && manageExpires>now())deadlines.push(manageExpires);
       const fileSession={device_name:"Approved fixture",expires_at:expires,renew_at:Math.min(...deadlines)-300,download_limit:268435456,chunk_bytes:8388608,...(!options.oldServer?{upload_limit:268435456,manage_limit:10000}:{})};
+      if(url.pathname.startsWith("/v1/web/conflicts")) {await route.fulfill(!authorized || expires<=now()?{status:401,json:{error:"session_expired"}}:{json:url.pathname.endsWith("/tickets")?{ticket:"conflicts"}:{conflicts:[],complete:true}});return;}
+      if(url.pathname==="/v1/web/files/lookup") {
+        if(!authorized || expires<=now()) {await route.fulfill({status:401,json:{error:"session_expired"}});return;}
+        const {paths,reserved=[]}=route.request().postDataJSON(), taken=new Set(reserved);
+        const occupied=p=>entries.some(e=>e.path===p || e.path.startsWith(p+"/"));
+        if(mode==="lookup_error") {await route.fulfill({status:503,json:{error:"server_unavailable"}});return;}
+        await route.fulfill({json:paths.map(p=>{
+          const entry=entries.find(e=>e.path===p), [,stem,extension]=/^(.*?)(\.[^./]*)?$/.exec(p);
+          let copy, number=1;do copy=`${stem} (${number++})${extension || ""}`;while(taken.has(copy) || occupied(copy));
+          taken.add(copy);
+          return {path:p,kind:entry?"file":occupied(p)?"directory":"absent",revision:entry?.revision || 0,sha256:entry?.sha256 || null,size:entry?.size ?? null,updated_at:entry?.updated_at ?? null,copy_path:copy};
+        })});return;
+      }
       if(/^\/v1\/web\/editor\/(edit|run)\/session$/.test(url.pathname)) {await route.fulfill({status:403,json:{error:url.pathname.includes("/edit/")?"files_edit_required":"code_run_required"}});return;}
       if(url.pathname.includes("/manage/")) {
         if(!authorized || expires<=now()) {await route.fulfill({status:401,json:{error:"session_expired"}});return;}
@@ -176,7 +190,8 @@ async function run(type,name) {
         const method=route.request().method(), uploadId=url.pathname.split("/")[5];
         if(method==="POST" && !uploadId) {
           const value=route.request().postDataJSON();
-          if(entries.some(e=>e.path===value.path)) {await route.fulfill({status:409,json:{error:"file_exists"}});return;}
+          if(value.replace_revision)assert.equal(manageAuthorized,true,"replacing needs the management grant");
+          if(entries.some(e=>e.path===value.path && e.revision!==value.replace_revision)) {await route.fulfill({status:409,json:{error:"file_exists"}});return;}
           const uuid=crypto.randomUUID();uploads.set(uuid,{...value,parts:[],offset:0});
           await route.fulfill({json:{id:uuid,offset:0}});return;
         }
@@ -193,10 +208,15 @@ async function run(type,name) {
         }
         if(url.pathname.endsWith("/commit")) {
           const bytes=Buffer.concat(value.parts);
+          if(mode==="upload_race") {
+            // Another device takes this name during the transfer.
+            mode="normal";entries=[...entries.filter(e=>e.path!==value.path),file(value.path,3,77)];
+            await route.fulfill({status:409,json:{error:"file_exists"}});return;
+          }
           assert.equal(bytes.length,value.size);assert.equal(crypto.createHash("sha256").update(bytes).digest("hex"),value.sha256);
           uploaded.push({...value,bytes});
           const entry={path:value.path,size:value.size,sha256:value.sha256,revision:42,deleted:false};
-          entries=[...entries,{...entry,kind:"file",updated_at:fixtureTime}];uploads.delete(uploadId);
+          entries=[...entries.filter(e=>e.path!==entry.path),{...entry,kind:"file",updated_at:fixtureTime}];uploads.delete(uploadId);
           if(mode==="upload_lost_commit") {await route.abort();return;}
           await route.fulfill({json:entry});return;
         }
@@ -256,9 +276,16 @@ async function run(type,name) {
     return {proofs,sessionReads:()=>sessionReads,advance:async ms=>{clockOffset+=ms;await page.clock.fastForward(ms);},page,context,capture,matrix,finish,releaseListings,releaseUploads,uploaded,cancelled,mutations,uploadChunks:()=>uploadChunks,setMode:v=>mode=v,setEntries:v=>entries=v,setAuthorized:v=>authorized=v,setExpiry:v=>expires=v,calls:()=>calls,chunks:()=>chunks,pdfs:()=>pdfs,loggedOut:()=>loggedOut,navigations:()=>navigations};
   }
   async function choose(page, files) {
-    const [chooser]=await Promise.all([page.waitForEvent("filechooser"),page.locator("#upload-add").click()]);
+    await page.locator("#upload-add").click();
+    const [chooser]=await Promise.all([page.waitForEvent("filechooser"),page.locator("#upload-browse").click()]);
     await chooser.setFiles(files);
   }
+  const cards = page => page.locator("#upload-files li");
+  async function send(page) {
+    await page.waitForFunction(()=>!document.querySelector("#upload-send").disabled);
+    await page.locator("#upload-send").click();
+  }
+  const settled = page => page.waitForFunction(()=>document.querySelector("#upload-send").textContent==="Fermer" && !document.querySelector("#upload-send").hidden);
   async function drag(page, type, target="#drop-target", files=[{name:"incoming.txt",text:"hello"}], folder=false) {
     await page.evaluate(({type,target,files,folder})=>{
       const data=new DataTransfer();
@@ -353,7 +380,13 @@ async function run(type,name) {
       await page.keyboard.press("Escape");await drag(page,"drop");
       assert.equal(t.uploaded.length,0,"Escape cancels the drop");
       await drag(page,"dragenter");await drag(page,"drop");
-      await page.waitForFunction(()=>!document.querySelector("#upload-close").hidden);
+      await page.locator("#upload-panel").waitFor();
+      assert.equal(await page.locator("#upload-destination").textContent(),"Vers Projets");
+      await drag(page,"dragover","#upload-zone");assert.match(await page.locator("#upload-zone").getAttribute("class"),/dragging/);
+      await drag(page,"drop","#upload-zone",[{name:"second.txt",text:"second"}]);
+      assert.equal(await cards(page).count(),2);assert.equal(t.uploaded.length,0,"nothing is sent before the confirmation");
+      await page.getByRole("button",{name:"Retirer second.txt"}).click();
+      await send(page);await settled(page);
       assert.equal(t.uploaded[0].path,"Projets/incoming.txt");
       assert.equal(t.uploaded[0].bytes.toString(),"hello");
       await page.getByRole("button",{name:"incoming.txt",exact:true}).waitFor();
@@ -366,19 +399,24 @@ async function run(type,name) {
         {name:"empty.txt",mimeType:"text/plain",buffer:Buffer.alloc(0)},
         {name:"README.md",mimeType:"text/plain",buffer:Buffer.from("must not replace")}];
       await choose(page,files);
-      await page.waitForFunction(()=>!document.querySelector("#upload-close").hidden);
+      await cards(page).nth(2).locator("fieldset").waitFor();
+      assert.match(await cards(page).nth(2).textContent(),/Ce nom existe déjà.*Sera ajouté : README \(1\)\.md/);
+      await cards(page).nth(2).getByRole("radio",{name:"Ignorer ce fichier"}).check();
+      assert.equal(await page.locator("#upload-send").textContent(),"Envoyer 2 fichiers");
+      await send(page);await settled(page);
       assert.equal(t.uploadChunks(),2,"8 MiB chunks, no chunk for an empty file");
       assert.equal(t.uploaded.length,2);
-      assert.match(await page.locator("#upload-message").textContent(),/2 fichiers envoyés · 1 non envoyé/);
-      assert.match(await page.locator("#upload-results").textContent(),/existant a été conservé/);
+      assert.match(await page.locator("#upload-message").textContent(),/2 fichiers envoyés$/);
+      assert.match(await cards(page).nth(2).textContent(),/Ignoré/);
       await t.capture(`upload-${mode}`);await t.finish(`picker, multichunk, zero length, conflict and ${mode}`);
     }
     for(const mode of ["write_disabled","write_impostor","upload_lost_commit"]) {
       const t=await setup({mode});const {page}=t;
       await choose(page,{name:"sample.txt",mimeType:"text/plain",buffer:Buffer.from("test")});
-      await page.waitForFunction(()=>!document.querySelector("#upload-close").hidden);
+      await send(page);await page.locator("#upload-cancel").waitFor({state:"hidden"});
+      if(mode==="upload_lost_commit")await settled(page);
       assert.equal(t.uploaded.length,mode==="upload_lost_commit"?1:0);
-      assert.match(await page.locator("#upload-status").textContent(),mode==="write_disabled"?/n’est pas autorisé/:mode==="write_impostor"?/pas été confirmée/:/non confirmé/);
+      assert.match(await page.locator("#upload-panel").textContent(),mode==="write_disabled"?/n’est pas autorisé/:mode==="write_impostor"?/pas été confirmée/:/non confirmé/);
       assert.equal(await page.locator("#upload-help").isVisible(),mode==="write_disabled");
       await t.finish(`upload ${mode}`);
     }
@@ -386,6 +424,8 @@ async function run(type,name) {
       const t=await setup({mode:"upload_wait"});const {page}=t;
       if(action==="expire") {await page.clock.install();t.setExpiry(Math.floor(Date.now()/1000)+2);await page.reload();await page.locator("#rows tr").first().waitFor();}
       await choose(page,{name:"pending.txt",mimeType:"text/plain",buffer:Buffer.from("pending")});
+      if(action==="expire")await page.clock.runFor(300);
+      await send(page);
       await page.waitForFunction(()=>document.querySelector("#upload-message").textContent.startsWith("Envoi ·"));
       if(action==="cancel")await page.locator("#upload-cancel").click();
       if(action==="logout")await page.locator("#logout").click();
@@ -394,12 +434,12 @@ async function run(type,name) {
       t.releaseUploads();
       if(["logout","expire"].includes(action)) {
         await page.locator("#access").waitFor();
-        assert.equal(await page.locator("#upload-status").isVisible(),false);
-        assert.equal(await page.locator("#upload-results").textContent(),"");
+        assert.equal(await page.locator("#upload-panel").isVisible(),false);
+        assert.equal(await page.locator("#upload-files").textContent(),"");
       } else {
-        await page.waitForFunction(()=>!document.querySelector("#upload-close").hidden);
-        if(action==="cancel") {assert.equal(t.cancelled.length,1);assert.match(await page.locator("#upload-message").textContent(),/annulé/);}
-        if(action==="navigate") {assert.equal(t.uploaded[0].path,"pending.txt");assert.equal(await page.locator("#listing-title").textContent(),"Projets");}
+        await page.locator("#upload-cancel").waitFor({state:"hidden"});
+        if(action==="cancel") {assert.equal(t.cancelled.length,1);assert.match(await page.locator("#upload-message").textContent(),/annulé/);assert.equal(await page.locator("#upload-send").textContent(),"Envoyer 1 fichier");}
+        if(action==="navigate") {await settled(page);assert.equal(t.uploaded[0].path,"pending.txt");assert.equal(await page.locator("#listing-title").textContent(),"Projets");}
       }
       if(action!=="navigate")assert.equal(t.uploaded.length,0);
       await t.finish(`upload ${action}`);
@@ -419,7 +459,9 @@ async function run(type,name) {
     {
       const t=await setup({mobile:true,entries:[]});const {page}=t;
       await choose(page,{name:"first.txt",mimeType:"text/plain",buffer:Buffer.from("first")});
-      await page.waitForFunction(()=>!document.querySelector("#upload-close").hidden);
+      assert.equal(await page.locator("#explorer .file-list").evaluate(node=>node.inert),true);
+      await page.locator("#upload-send:enabled").waitFor();await t.capture("upload-mobile");
+      await send(page);await settled(page);await page.locator("#upload-send").click();
       assert.equal(t.uploaded[0].path,"first.txt");
       for(const width of [320,390,760,1100]) {
         await page.setViewportSize({width,height:844});
@@ -428,6 +470,72 @@ async function run(type,name) {
       }
       await page.setViewportSize({width:390,height:844});await t.capture("dragdrop-mobile");
       await t.finish("empty folder, mobile picker and responsive upload controls");
+    }
+    {
+      const t=await setup();const {page}=t;
+      const add=(name,text)=>({name,mimeType:"text/plain",buffer:Buffer.from(text)});
+      await choose(page,[add("README.md","kept beside"),add("LICENSE","replacement"),add("Projets","a file"),add("new.txt","one")]);
+      await page.locator("#upload-send:enabled").waitFor();
+      const [chooser]=await Promise.all([page.waitForEvent("filechooser"),page.locator("#upload-browse").click()]);
+      await chooser.setFiles([add("new.txt","two"),add("bad\\name","x")]);
+      await page.waitForFunction(()=>document.querySelector("#upload-send").textContent==="Envoyer 5 fichiers");
+      const card=name=>cards(page).filter({hasText:name});
+      assert.match(await card("Projets").textContent(),/Un dossier porte déjà ce nom/);
+      assert.equal(await card("Projets").getByRole("radio").count(),2,"a directory is never replaced");
+      assert.match(await cards(page).nth(4).textContent(),/déjà dans la liste.*new \(1\)\.txt/);
+      assert.equal(await cards(page).nth(4).getByRole("radio",{name:/Remplacer/}).count(),0);
+      assert.match(await cards(page).nth(5).textContent(),/non pris en charge/);
+      const both=card("README.md").getByRole("radio",{name:/Conserver les deux/});
+      assert.equal(await both.isChecked(),true);
+      await card("LICENSE").getByRole("radio").first().focus();await page.keyboard.press("ArrowDown");
+      assert.equal(await card("LICENSE").getByRole("radio",{name:/Remplacer/}).isChecked(),true);
+      assert.match(await page.evaluate(()=>document.activeElement.value),/replace/,"keyboard focus is kept");
+      await t.capture("upload-choices");
+      await send(page);await settled(page);
+      assert.deepEqual(t.uploaded.map(({path,replace_revision,bytes})=>[path,replace_revision,bytes.toString()]),[
+        ["README (1).md",undefined,"kept beside"],["LICENSE",1,"replacement"],["Projets (1)",undefined,"a file"],["new.txt",undefined,"one"],["new (1).txt",undefined,"two"]]);
+      assert.match(await card("README.md").textContent(),/Envoyé : README \(1\)\.md/);
+      await t.finish("both, replace, directory, duplicate and invalid names in one batch");
+    }
+    for(const mode of ["upload_race","lookup_error"]) {
+      const t=await setup({mode});const {page}=t;
+      await choose(page,[{name:mode==="upload_race"?"taken.txt":"README.md",mimeType:"text/plain",buffer:Buffer.from("mine")},{name:"other.txt",mimeType:"text/plain",buffer:Buffer.from("other")}]);
+      if(mode==="lookup_error") {await page.locator("#upload-message",{hasText:"n’ont pas pu être vérifiés"}).waitFor();t.setMode("normal");}
+      await send(page);
+      await cards(page).first().locator("fieldset").waitFor();
+      assert.deepEqual(t.uploaded.map(({path})=>path),["other.txt"],"the rest of the batch is sent, nothing is overwritten");
+      assert.match(await page.locator("#upload-message").textContent(),/1 fichier envoyé · un nom vient d’être pris/);
+      assert.equal(await page.locator("#upload-send").textContent(),"Envoyer 1 fichier");
+      await cards(page).first().getByRole("radio",{name:/Remplacer/}).check();
+      await send(page);await settled(page);
+      assert.equal(t.uploaded[1].replace_revision,mode==="upload_race"?77:24);
+      await t.finish(`choice offered again after ${mode}`);
+    }
+    {
+      const t=await setup({mode:"manage_disabled"});const {page}=t;
+      await choose(page,{name:"README.md",mimeType:"text/plain",buffer:Buffer.from("mine")});
+      await page.getByRole("radio",{name:/Remplacer/}).check();await send(page);
+      await page.locator("#upload-manage-help").waitFor();
+      assert.equal(t.uploaded.length,0);assert.equal(await page.locator("#upload-help").isVisible(),false);
+      await page.getByRole("radio",{name:/Conserver les deux/}).check();await send(page);await settled(page);
+      assert.equal(t.uploaded[0].path,"README (1).md");
+      await page.locator("#upload-add").click();assert.equal(await cards(page).count(),0,"a finished batch is not reused");
+      await drag(page,"drop","#upload-zone",Array.from({length:51},(_,index)=>({name:`f${index}`,text:""})));
+      assert.match(await page.locator("#toast-message").textContent(),/maximum 50/);assert.equal(await cards(page).count(),0);
+      await page.keyboard.press("Escape");assert.equal(await page.locator("#upload-panel").isVisible(),false);
+      await t.finish("replacement consent and batch limit");
+    }
+    {
+      const t=await setup({mode:"upload_wait"});const {page}=t;
+      await choose(page,{name:"pending.txt",mimeType:"text/plain",buffer:Buffer.from("pending")});await send(page);
+      await page.waitForFunction(()=>document.querySelector("#upload-message").textContent.startsWith("Envoi ·"));
+      await page.locator("#upload-close").click();
+      assert.equal(await page.locator("#upload-add").textContent(),"Envoi en cours");
+      await page.locator("#upload-add").click();assert.equal(await page.locator("#upload-cancel").isVisible(),true);
+      await page.locator("#upload-close").click();t.releaseUploads();
+      await page.locator("#toast-message",{hasText:"1 fichier envoyé"}).waitFor();
+      assert.equal(await page.locator("#upload-add").textContent(),"Ajouter des fichiers");
+      await t.finish("a transfer continues behind its closed panel");
     }
     {
       const t=await setup({oldServer:true});assert.equal(await t.page.locator("#upload-add").isDisabled(),true);
@@ -528,6 +636,7 @@ async function run(type,name) {
     {
       const t=await setup({clock:true});const {page}=t;
       await choose(page,{name:"before-renewal.txt",mimeType:"text/plain",buffer:Buffer.from("before")});
+      await send(page);
       await page.waitForFunction(()=>document.querySelector("#upload-message").textContent.includes("1 fichier envoyé"));
       const initialProofs=t.proofs.length;
       // Several deadlines, including the original cookie's 35-minute lifetime.
@@ -542,6 +651,7 @@ async function run(type,name) {
       await t.advance(25*60*1000-5000);
       t.setMode("upload_wait");
       await choose(page,{name:"across-renewal.txt",mimeType:"text/plain",buffer:Buffer.from("across")});
+      await send(page);
       await page.waitForFunction(()=>document.querySelector("#upload-message").textContent.startsWith("Envoi ·"));
       const renewed=page.waitForResponse(r=>r.url().includes("/write/challenges/") && r.status()===200);
       await t.advance(5000);await renewed;
@@ -694,13 +804,13 @@ async function run(type,name) {
         assert.equal(await page.locator("tr.selected").count(),1);
         assert.equal(await page.locator("#detail-name").textContent(),"README.md");
         for(const control of ["#details-close","#detail-download"])await inViewport(control);
-        assert.equal(await page.locator(".file-list").evaluate(el=>el.inert),viewport.width<=1100,"overlay prevents focus on covered files");
+        assert.equal(await page.locator("#explorer .file-list").evaluate(el=>el.inert),viewport.width<=1100,"overlay prevents focus on covered files");
         await t.capture(`viewport-${viewport.width}-${theme}-details`);
         if(viewport.width>480 && viewport.width<=1100)await page.locator("#details-dismiss").click({position:{x:8,y:80}});
         else await page.keyboard.press("Escape");
         assert.equal(await entry.getAttribute("aria-expanded"),"false");
         assert.equal(await entry.evaluate(el=>el===document.activeElement),true,"closing details restores file focus");
-        assert.equal(await page.locator(".file-list").evaluate(el=>el.inert),false);
+        assert.equal(await page.locator("#explorer .file-list").evaluate(el=>el.inert),false);
         await page.getByRole("button",{name:"Actions pour README.md",exact:true}).click();
         await inViewport("#file-menu");
         await t.capture(`viewport-${viewport.width}-${theme}-menu`);
@@ -752,7 +862,7 @@ async function run(type,name) {
       const download=await page.locator("#detail-download").boundingBox();
       assert.ok(download && download.y+download.height<=844,"long names cannot push the download off screen");
       await t.capture("deep-path-mobile-details");
-      await page.locator(".details-content").evaluate(el=>{el.scrollTop=el.scrollHeight;});
+      await page.locator("#details .details-content").evaluate(el=>{el.scrollTop=el.scrollHeight;});
       const hash=await page.locator("#detail-hash").boundingBox();
       assert.ok(hash && hash.y>=0 && hash.y+hash.height<=download.y,"all metadata is reachable independently of the action");
       await t.capture("deep-path-mobile-metadata");
@@ -824,7 +934,7 @@ async function run(type,name) {
       const entry=page.getByRole("button",{name:"report.pdf",exact:true});
       await entry.click();
       await page.locator("#details").waitFor();
-      assert.equal(await page.locator(".file-list").evaluate(el=>el.inert),true);
+      assert.equal(await page.locator("#explorer .file-list").evaluate(el=>el.inert),true);
       await page.locator("#details-close").click();
       const opened=context.waitForEvent("page");
       await entry.locator("xpath=ancestor::tr").locator("td").nth(1).dblclick();
