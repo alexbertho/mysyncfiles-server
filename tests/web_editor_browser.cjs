@@ -76,7 +76,7 @@ async function suite(type, name) {
     await context.route(`${origin}/**`,async route=>{
       const req=route.request(), url=new URL(req.url());
       const asset=["/files","/editor","/status"].includes(url.pathname)?"index.html":url.pathname.slice(1);
-      if(["index.html","atlas.js","conflicts.js","status.js","editor.js","editor.css","status.css","atlas-icons.svg","atlas-brand.png","atlas-brand-dark.png"].includes(asset)) {
+      if(["index.html","theme.js","atlas.js","conflicts.js","status.js","editor.js","editor.css","status.css","atlas-icons.svg","atlas-brand.png","atlas-brand-dark.png"].includes(asset)) {
         const mime=asset.endsWith(".html")?"text/html":asset.endsWith(".js")?"text/javascript":asset.endsWith(".css")?"text/css":asset.endsWith(".svg")?"image/svg+xml":"image/png";
         await route.fulfill({contentType:mime,headers:{"Content-Security-Policy":csp},body:fs.readFileSync(path.join(root,asset))});return;
       }

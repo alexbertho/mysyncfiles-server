@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>Fichiers · MySyncFiles</title>
+  <script src="/theme.js"></script>
   <link rel="icon" href="/atlas-brand.png">
   <link rel="stylesheet" href="/status.css">
   <link rel="stylesheet" href="/editor.css">
-  <script src="/editor.js" defer></script>
   <script src="/conflicts.js" defer></script>
-  <script src="/atlas.js" defer></script>
+  <script src="/atlas.js" defer blocking="render"></script>
   <script src="/status.js" defer></script>
 </head>
 <body>
@@ -42,7 +42,7 @@
       <button id="theme-toggle" class="icon-button theme-button" type="button" aria-label="Passer au thème sombre"><svg aria-hidden="true"><use href="/atlas-icons.svg#moon"></use></svg></button>
     </header>
     <main id="main" tabindex="-1">
-      <section id="code-editor" aria-label="Éditeur de code" hidden>
+      <section id="code-editor" aria-label="Éditeur de code" data-script="/editor.js" hidden>
         <header class="editor-heading"><h1 id="editor-name">Ouverture…</h1><span id="editor-language"></span><span id="editor-tool" role="status">Détection en cours…</span><span class="editor-local"><svg aria-hidden="true"><use href="/atlas-icons.svg#laptop"></use></svg>Exécution sur ce PC</span><button id="editor-run" class="primary" type="button" disabled><svg aria-hidden="true"><use href="/atlas-icons.svg#play"></use></svg><span>Exécuter</span></button></header>
         <div id="editor-panes" class="editor-panes">
           <section id="code-pane" class="editor-pane" aria-labelledby="code-heading">
@@ -65,7 +65,7 @@
           </section>
         </div>
       </section>
-      <section id="access" class="access" aria-labelledby="access-title">
+      <section id="access" class="access" aria-labelledby="access-title" hidden>
         <svg id="access-icon" class="state-icon" aria-hidden="true"><use href="/atlas-icons.svg#laptop"></use></svg>
         <h1 id="access-title">Vérifier cet appareil</h1>
         <p id="access-description">Le client MySyncFiles doit être lancé sur ce PC.<br>Le navigateur peut demander l’autorisation d’accéder à cet appareil.</p>
@@ -168,7 +168,7 @@
         <p id="message" role="status" aria-live="polite">Aucune vérification effectuée.</p><dl id="result" hidden></dl>
         <p class="note">Une absence de réponse peut signifier que le daemon est arrêté, que l’accès est bloqué ou que le client est absent. Elle ne prouve pas une désinstallation.</p>
         <p class="note">La reconnaissance confirme la réponse d’une clé TPM approuvée. Elle ne garantit ni la proximité physique du TPM, ni l’intégrité du logiciel. Le statut est déclaré par le client.</p>
-        <p class="note">Session anonyme de cinq minutes, présence valable au plus deux minutes. <a href="/status">Recharger la page</a> pour ouvrir une nouvelle session après expiration.</p>
+        <p class="note">Session anonyme de cinq minutes, rouverte par une nouvelle vérification après expiration. Présence valable au plus deux minutes.</p>
       </section>
       <noscript><p class="noscript">Activez JavaScript pour vérifier cet appareil et consulter les fichiers.</p></noscript>
     </main>

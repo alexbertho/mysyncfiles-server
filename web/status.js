@@ -125,6 +125,11 @@ verify.addEventListener("click", async () => {
     timer = setTimeout(() => { controller.abort(); }, 10000);
     stage = "server";
     message.textContent = "Vérification de la présence auprès du serveur…";
+    // This view may have been opened without loading /status, or its session may
+    // have expired. The challenge reports the failure if none could be opened.
+    await request("/v1/web/status/session", {
+      method: "POST", headers: {"X-MySync-Web": "1", "Content-Type": "application/json"}, body: "{}"
+    }, controller.signal).catch(() => {});
     const body = previous && previous.expires > Date.now() ? {previous_challenge_id: previous.id} : {};
     const challenge = await request("/v1/web/status/challenges", {
       method: "POST", headers: {"X-MySync-Web": "1", "Content-Type": "application/json"}, body: JSON.stringify(body)
@@ -159,7 +164,7 @@ verify.addEventListener("click", async () => {
     showPresence(checked.data, id);
   } catch (error) {
     const texts = {
-      authentication_refused: "Challenge ou authentification refusés. Rechargez la page si la session a expiré.",
+      authentication_refused: "Challenge ou authentification refusés. Réessayez ou rechargez la page.",
       challenge_expired: "Le challenge a expiré. Cliquez sur Vérifier pour recommencer.",
       presence_expired: "La présence a expiré. Cliquez sur Vérifier pour recommencer.",
       challenge_limit: "Trop de vérifications rapprochées. Attendez une minute.",

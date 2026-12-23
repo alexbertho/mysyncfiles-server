@@ -115,18 +115,12 @@ async fn start_session(
     State(state): State<Arc<ServerState>>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    browser(&state, &headers, true)?;
-    let mut response = web_status::page_response(
+    web_status::open_session(
         &state,
         &headers,
         COOKIE,
         FILES_SESSION_SECONDS + SESSION_SECONDS,
-        "{}",
-    )?;
-    response
-        .headers_mut()
-        .insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
-    Ok(response)
+    )
 }
 
 async fn read_session(

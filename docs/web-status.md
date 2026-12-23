@@ -60,7 +60,7 @@ Les politiques d’accès au réseau local, le mixed content loopback et les per
 
 ## Protocole et limites
 
-1. Le backend crée une session navigateur anonyme de cinq minutes. Son cookie `__Host-mysync-status` est `Secure`, `HttpOnly`, `SameSite=Strict`, avec `Path=/`. Seul son hash est conservé en base, avec une liaison opaque distincte.
+1. Le backend crée une session navigateur anonyme de cinq minutes, au chargement de `/status` ou par `POST /v1/web/status/session` avant une vérification. Une session encore valable est conservée. Son cookie `__Host-mysync-status` est `Secure`, `HttpOnly`, `SameSite=Strict`, avec `Path=/`. Seul son hash est conservé en base, avec une liaison opaque distincte.
 2. Le navigateur demande un ticket de 60 secondes, signé par la clé Ed25519 du serveur sous le séparateur `mysync/web-status-challenge/v1`. Le ticket lie le challenge, la session, l’origine, l’audience, les dates et le scope `status.read`.
 3. Le daemon contrôle l’origine, le `Host`, la signature avec sa clé serveur épinglée, les dates et le rejeu avant toute opération TPM. La requête exige les en-têtes `X-MySync-Bridge` et `X-MySync-Challenge`. Aucun jeton machine n’est transmis au JavaScript.
 4. Le daemon envoie directement le ticket, son identifiant aléatoire d’instance et le statut au backend, avec la preuve TPM HTTP existante. La destination est fixe : `/v1/web/status/proofs`. Le backend résout l’appairage en appareil logique, revérifie approbation et révocation et consomme le challenge dans une transaction SQLite.

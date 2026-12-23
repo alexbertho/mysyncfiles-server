@@ -85,7 +85,7 @@ async function run(type, name) {
     await context.route(`${origin}/**`, async route => {
       const request = route.request(), url = new URL(request.url()), body = request.method() === "POST" ? request.postData() : "";
       const asset = ["/files", "/conflicts", "/status"].includes(url.pathname) ? "index.html" : url.pathname.slice(1);
-      if (["index.html", "atlas.js", "conflicts.js", "status.js", "editor.js", "editor.css", "status.css", "atlas-icons.svg", "atlas-brand.png", "atlas-brand-dark.png"].includes(asset)) {
+      if (["index.html", "theme.js", "atlas.js", "conflicts.js", "status.js", "editor.js", "editor.css", "status.css", "atlas-icons.svg", "atlas-brand.png", "atlas-brand-dark.png"].includes(asset)) {
         const contentType = {html: "text/html", js: "text/javascript", css: "text/css", svg: "image/svg+xml", png: "image/png"}[asset.split(".").pop()];
         await route.fulfill({contentType, headers: {"Content-Security-Policy": csp}, body: fs.readFileSync(path.join(root, asset))}); return;
       }
@@ -161,6 +161,19 @@ async function run(type, name) {
       await t.capture("conflicts-text");
       await row(page, "presentation.pdf").click(); await page.locator("#conflict-panel").waitFor();
       assert.equal(await page.locator("#conflict-compare").isVisible(), false);
+      // Other pages keep the badge; coming back shows the list with its server versions.
+      await page.locator("#files-nav").click(); await page.locator("#explorer").waitFor();
+      assert.equal(await page.locator("#conflicts-page").isVisible(), false);
+      assert.equal(await page.locator("#conflicts-count").textContent(), "3");
+      await page.locator("#refresh").click(); await page.locator("#status-nav").click();
+      await page.locator("#conflicts-nav").click(); await page.locator("#conflict-panel").waitFor();
+      assert.equal(await page.locator("#conflict-name").textContent(), "presentation.pdf");
+      assert.match(await page.locator("#conflict-server-size").textContent(), /révision/);
+      await page.locator("#search").fill("calcul"); await page.waitForFunction(() => document.querySelectorAll("#conflicts-rows tr").length === 1);
+      await page.locator("#files-nav").click();
+      assert.equal(await page.locator("#search").inputValue(), "", "each page keeps its own search");
+      await page.locator("#conflicts-nav").click();
+      assert.equal(await page.locator("#search").inputValue(), "calcul");
       await t.finish("badge, list and display chosen from the contents");
     }
     {
