@@ -14,6 +14,7 @@ let mode;
 let verified;
 let probes;
 let challenges;
+let sessions;
 const sockets = new Set();
 const loopback = http.createServer((req, res) => {
   assert.equal(req.headers.origin, origin);
@@ -46,8 +47,8 @@ async function run(type, name) {
   const browser = await type.launch({headless: true, ...(executablePath ? {executablePath} : {})});
   try {
     console.log(`${name} ${browser.version()}`);
-    for (const scenario of ["recognized", "impostor", "lost_ack", "waiting", "denied"]) {
-      mode = scenario; verified = false; probes = 0; challenges = 0;
+    for (const scenario of ["recognized", "in_page", "impostor", "lost_ack", "waiting", "denied"]) {
+      mode = scenario === "in_page" ? "recognized" : scenario; verified = false; probes = 0; challenges = 0; sessions = 0;
       const context = await browser.newContext();
       const page = await context.newPage();
       const errors = [];
@@ -79,14 +80,20 @@ async function run(type, name) {
       }
       await context.route(`${origin}/**`, async route => {
         const url = new URL(route.request().url());
-        const files = {"/editor.js": ["editor.js", "text/javascript"], "/editor.css": ["editor.css", "text/css"], "/status": ["index.html", "text/html"], "/status.js": ["status.js", "text/javascript"], "/status.css": ["status.css", "text/css"], "/atlas.js": ["atlas.js", "text/javascript"], "/conflicts.js": ["conflicts.js", "text/javascript"], "/atlas-icons.svg": ["atlas-icons.svg", "image/svg+xml"], "/atlas-brand.png": ["atlas-brand.png", "image/png"], "/atlas-brand-dark.png": ["atlas-brand-dark.png", "image/png"]};
+        const files = {"/editor.js": ["editor.js", "text/javascript"], "/theme.js": ["theme.js", "text/javascript"], "/editor.css": ["editor.css", "text/css"], "/status": ["index.html", "text/html"], "/files": ["index.html", "text/html"], "/status.js": ["status.js", "text/javascript"], "/status.css": ["status.css", "text/css"], "/atlas.js": ["atlas.js", "text/javascript"], "/conflicts.js": ["conflicts.js", "text/javascript"], "/atlas-icons.svg": ["atlas-icons.svg", "image/svg+xml"], "/atlas-brand.png": ["atlas-brand.png", "image/png"], "/atlas-brand-dark.png": ["atlas-brand-dark.png", "image/png"]};
         if (files[url.pathname]) {
           const [file, contentType] = files[url.pathname];
           await route.fulfill({contentType, headers: {"Content-Security-Policy": csp, "Cache-Control": "no-store"}, body: fs.readFileSync(path.join(root, file))});
         } else if (["/v1/web/files/session", "/v1/web/conflicts"].includes(url.pathname)) {
           await route.fulfill({status: 401, json: {error: "session_expired"}});
+        } else if (url.pathname === "/v1/web/status/session") {
+          sessions++;
+          assert.equal(route.request().method(), "POST");
+          assert.equal(route.request().headers()["x-mysync-web"], "1");
+          await route.fulfill({json: {}});
         } else if (url.pathname === "/v1/web/status/challenges") {
           challenges++;
+          assert.ok(sessions > 0, "a session must precede challenge issuance");
           assert.ok(probes > 0, "probe must precede challenge issuance");
           assert.equal(route.request().headers()["x-mysync-web"], "1");
           await route.fulfill({json: {challenge_id: id, ticket: "signed-test-ticket", expires_at: Math.floor(Date.now()/1000)+60}});
@@ -98,7 +105,11 @@ async function run(type, name) {
             : {status: 202, json: {error: "pending"}});
         }
       });
-      await page.goto(`${origin}/status`);
+      if (scenario === "in_page") {
+        await page.addInitScript(() => localStorage.setItem("mysync-auto-access", "off"));
+        await page.goto(`${origin}/files`); await page.locator("#access").waitFor();
+        await page.locator("#status-nav").click(); await page.locator("#status-panel").waitFor();
+      } else await page.goto(`${origin}/status`);
       await page.locator("#verify").click();
       if (scenario === "waiting") {
         await page.waitForFunction(() => document.getElementById("message").textContent.includes("En attente de l’accès local"));
@@ -109,7 +120,7 @@ async function run(type, name) {
       } else {
         await page.waitForFunction(() => !document.getElementById("verify").disabled);
         const text = await page.locator("#message").textContent();
-        if (scenario === "recognized" || scenario === "lost_ack") {
+        if (["recognized", "in_page", "lost_ack"].includes(scenario)) {
           assert.match(text, /Machine reconnue/);
           assert.match(await page.locator("#result").textContent(), /Device <script>fixture<\/script>/);
           assert.equal(await page.locator("#result script").count(), 0);

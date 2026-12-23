@@ -88,6 +88,7 @@ async fn html_and_assets_update_without_restart_and_keep_session_cookies() -> Re
         ("index.html", "/files", "text/html; charset=utf-8"),
         ("index.html", "/conflicts", "text/html; charset=utf-8"),
         ("index.html", "/status", "text/html; charset=utf-8"),
+        ("theme.js", "/theme.js", "text/javascript; charset=utf-8"),
         ("status.css", "/status.css", "text/css; charset=utf-8"),
         ("status.js", "/status.js", "text/javascript; charset=utf-8"),
         ("atlas.js", "/atlas.js", "text/javascript; charset=utf-8"),
@@ -146,6 +147,76 @@ async fn html_and_assets_update_without_restart_and_keep_session_cookies() -> Re
             .status(),
         StatusCode::UNAUTHORIZED
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn versioned_assets_are_cached_only_with_their_exact_contents() -> Result<()> {
+    let site = Site::start().await?;
+    std::fs::write(
+        site.web.join("index.html"),
+        "<link href=\"/status.css\"><script src=\"/atlas.js\"></script>\
+         <use href=\"/atlas-icons.svg#left\"><use href=\"/atlas-icons.svg#right\"><a href=\"/status\">",
+    )?;
+    std::fs::write(
+        site.web.join("status.css"),
+        "a { background: url('/atlas-brand.png'); }",
+    )?;
+    for name in ["atlas-icons.svg", "atlas-brand.png"] {
+        std::fs::write(site.web.join(name), "first")?;
+    }
+    // Every address of a page or style sheet, without its fragment.
+    let addresses = |text: &str| -> Vec<String> {
+        text.split(['"', '\''])
+            .filter(|part| part.starts_with("/atlas") || part.starts_with("/status."))
+            .map(|part| part.split('#').next().unwrap().to_owned())
+            .collect()
+    };
+    let cache = |response: &reqwest::Response| {
+        response.headers()["cache-control"]
+            .to_str()
+            .unwrap()
+            .to_owned()
+    };
+    let immutable = "public, max-age=31536000, immutable";
+
+    let page = site.get("/files").await?.error_for_status()?;
+    assert_eq!(cache(&page), "no-store", "the page itself opens a session");
+    let page = page.text().await?;
+    assert!(page.contains("#left\"") && page.contains("#right\"") && page.contains("\"/status\""));
+    let before = addresses(&page);
+    assert_eq!(before.len(), 4);
+    assert_eq!(before[2], before[3]);
+    // A missing file does not hide the page and keeps its plain address.
+    assert_eq!(before[1], "/atlas.js");
+    let style = site.get(&before[0]).await?.error_for_status()?;
+    assert_eq!(cache(&style), immutable);
+    assert!(!style.headers().contains_key("set-cookie"));
+    let image = addresses(&style.text().await?).remove(0);
+    for address in [&before[2], &image] {
+        assert!(address.contains("?v="));
+        let response = site.get(address).await?.error_for_status()?;
+        assert_eq!(cache(&response), immutable);
+        assert_eq!(response.text().await?, "first");
+    }
+
+    // An image edit reaches the page through its style sheet. The previous
+    // addresses still answer, but no cache may keep the new contents there.
+    std::fs::write(site.web.join("atlas-brand.png"), "second")?;
+    let after = addresses(&site.get("/files").await?.text().await?);
+    assert_ne!(after[0], before[0]);
+    assert_eq!(after[2], before[2]);
+    for address in [
+        before[0].as_str(),
+        &image,
+        "/atlas-brand.png",
+        "/atlas-brand.png?v=",
+    ] {
+        assert_eq!(
+            cache(&site.get(address).await?.error_for_status()?),
+            "no-store"
+        );
+    }
     Ok(())
 }
 

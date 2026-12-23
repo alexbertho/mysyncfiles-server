@@ -19,7 +19,7 @@ window.MySyncConflicts = ({request, Failure, icon, kindIcon, basename, size, aut
   const natural = value => Number.isSafeInteger(value) && value >= 0;
   const time = value => value == null || natural(value) && value <= 8640000000000;
   const path = value => typeof value === "string" && value.length > 0 && value.length <= 8192;
-  let items = [], filter = "", selected, listing, reading, resolving, retry, attempts = 0, loaded = 0, closed = false;
+  let items = [], filter = "", selected, listing, reading, resolving, retry, attempts = 0, loaded = 0, closed = false, compared = false;
 
   async function bridge(operation, signal, limit) {
     const {ticket} = await request("/v1/web/conflicts/tickets", {signal, ...json("POST", operation)});
@@ -65,9 +65,9 @@ window.MySyncConflicts = ({request, Failure, icon, kindIcon, basename, size, aut
     const controller = new AbortController(); listing = controller;
     const {signal} = controller;
     loaded = Date.now();
-    if (page) {
+    if (page()) {
       $("conflicts-table").setAttribute("aria-busy", "true");
-      if (!items.length) $("conflicts-lead").textContent = "Recherche des conflits…";
+      if (!$("conflicts-rows").childElementCount) $("conflicts-lead").textContent = "Recherche des conflits…";
     }
     try {
       const web = await request("/v1/web/conflicts", {signal, limit: 12 * 1024 * 1024});
@@ -79,14 +79,16 @@ window.MySyncConflicts = ({request, Failure, icon, kindIcon, basename, size, aut
         note = notes[error.code] || (again ? notes.sync_in_progress : "Les conflits de ce PC sont temporairement indisponibles. Actualisez la page pour réessayer.");
       }
       const list = [...entries(web, "web"), ...local ? entries(local, "local") : []];
-      if (page) await compareWithServer(list, signal);
+      const compare = page();
+      if (compare) await compareWithServer(list, signal);
       if (signal.aborted) return;
+      compared = compare;
       if (local) attempts = 0;
       // A busy client says nothing about its conflicts: keep the known ones.
       if (again) list.push(...items.filter(item => item.source === "local"));
       items = list.sort((a, b) => b.modified_at - a.modified_at || (a.key < b.key ? -1 : 1));
       badge();
-      if (!page) { if (again) retry = setTimeout(refresh, 5000); return; }
+      if (!compare) { if (again) retry = setTimeout(refresh, 5000); return; }
       if (!web.complete || local && !local.complete) note = `${note} La liste est limitée : résolvez ces conflits pour afficher les suivants.`.trim();
       $("conflicts-note").textContent = note; $("conflicts-note").hidden = !note;
       $("conflicts-message").hidden = true;
@@ -95,12 +97,12 @@ window.MySyncConflicts = ({request, Failure, icon, kindIcon, basename, size, aut
     } catch (error) {
       if (signal.aborted) return;
       if (["session_expired", "authentication_refused"].includes(error.code)) { expired(); return; }
-      if (!page) return;
+      if (!page()) return;
       $("conflicts-lead").textContent = items.length ? summary() : "Liste indisponible";
       $("conflicts-message").textContent = "Impossible de charger les conflits. Réessayez avec le bouton d’actualisation en haut de la page.";
       $("conflicts-message").hidden = false;
     } finally {
-      if (listing === controller) { listing = undefined; if (page) $("conflicts-table").setAttribute("aria-busy", "false"); }
+      if (listing === controller) { listing = undefined; $("conflicts-table").setAttribute("aria-busy", "false"); }
     }
   }
   function badge() {
@@ -405,29 +407,26 @@ window.MySyncConflicts = ({request, Failure, icon, kindIcon, basename, size, aut
       failure(errors[code] || (sent ? "Résolution non confirmée. La liste a été actualisée ; vérifiez-la avant de réessayer." : "Autorisation non confirmée. Vérifiez le client local et réessayez."), help);
     } else toast(errors[code] || "Résolution non confirmée. Vérifiez la liste.");
   }
-  if (page) {
-    $("conflict-form").addEventListener("change", confirmLabel);
-    $("conflict-form").addEventListener("submit", event => { event.preventDefault(); resolve(choice()); });
-    $("conflict-compare").addEventListener("click", event => {
-      const resolution = event.target.closest("[data-resolution]")?.dataset.resolution;
-      if (resolution) resolve(resolution);
-    });
-    for (const id of ["conflict-close", "conflict-dismiss", "compare-back"]) $(id).addEventListener("click", () => { if (!resolving) { closed = true; deselect(true); } });
-    document.addEventListener("keydown", event => {
-      if (event.key === "Escape" && !event.defaultPrevented && selected && !resolving) { closed = true; deselect(true); event.preventDefault(); }
-    });
-    addEventListener("resize", layout);
-  }
+  $("conflict-form").addEventListener("change", confirmLabel);
+  $("conflict-form").addEventListener("submit", event => { event.preventDefault(); resolve(choice()); });
+  $("conflict-compare").addEventListener("click", event => {
+    const resolution = event.target.closest("[data-resolution]")?.dataset.resolution;
+    if (resolution) resolve(resolution);
+  });
+  for (const id of ["conflict-close", "conflict-dismiss", "compare-back"]) $(id).addEventListener("click", () => { if (!resolving) { closed = true; deselect(true); } });
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !event.defaultPrevented && page() && selected && !resolving) { closed = true; deselect(true); event.preventDefault(); }
+  });
+  addEventListener("resize", layout);
   return {
     refresh: () => { attempts = 0; return refresh(); },
     // Another application may have changed the lists while this tab was hidden.
     revisit: () => { if (Date.now() - loaded > 30000) { attempts = 0; refresh(); } },
-    filter: value => { filter = value.trim(); if (page) render(); },
+    filter: value => { filter = value.trim(); if (compared) render(); },
     lock() {
       listing?.abort(); resolving?.abort(); resolving = undefined; clearTimeout(retry);
-      items = []; filter = ""; attempts = 0; loaded = 0;
+      items = []; filter = ""; attempts = 0; loaded = 0; compared = false;
       badge();
-      if (!page) return;
       deselect(); failure();
       $("conflicts-rows").replaceChildren(); $("conflicts-lead").textContent = ""; $("conflicts-progress").textContent = "";
       $("conflicts-table").hidden = true; $("conflicts-empty").hidden = true; $("conflicts-note").hidden = true; $("conflicts-message").hidden = true;

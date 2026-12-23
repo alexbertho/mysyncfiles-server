@@ -1,16 +1,18 @@
 "use strict";
 (() => {
   const $ = id => document.getElementById(id);
+  // The server adds a content version to the addresses of index.html.
+  const icons = $("files-nav").querySelector("use").getAttribute("href").split("#")[0];
   const icon = (name, className = "") => {
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("aria-hidden", "true");
     if (className) svg.setAttribute("class", className);
     const use = document.createElementNS(svg.namespaceURI, "use");
-    use.setAttribute("href", `/atlas-icons.svg#${name}`);
+    use.setAttribute("href", `${icons}#${name}`);
     svg.append(use);
     return svg;
   };
-  const setIcon = (id, name) => $(id).querySelector("use").setAttribute("href", `/atlas-icons.svg#${name}`);
+  const setIcon = (id, name) => $(id).querySelector("use").setAttribute("href", `${icons}#${name}`);
   const preference = (key, value) => { try { if (value === undefined) return localStorage.getItem(key); localStorage.setItem(key, value); } catch (_) {} };
   const systemTheme = matchMedia("(prefers-color-scheme: dark)");
   function theme(dark) {
@@ -38,19 +40,22 @@
     const closed = !document.body.classList.contains("sidebar-collapsed");
     sidebar(closed); preference("mysync-sidebar", closed ? "closed" : "open");
   });
-  const statusPage = location.pathname === "/status";
   const editorPage = location.pathname === "/editor";
-  const conflictsPage = location.pathname === "/conflicts";
+  let statusPage, conflictsPage;
   let codeEditor, conflicts;
   document.body.classList.toggle("code-editor-page", editorPage);
   if (editorPage) sidebar(true);
-  $(statusPage ? "status-nav" : conflictsPage ? "conflicts-nav" : "files-nav").setAttribute("aria-current", "page");
-  $("status-panel").hidden = !statusPage;
-  $("search-box").hidden = statusPage || editorPage;
   $("editor-navigation").hidden = !editorPage;
-  $("toolbar-title").hidden = !statusPage;
-  $("access").hidden = statusPage;
-  document.title = `${statusPage ? "Statut local" : conflictsPage ? "Conflits" : "Fichiers"} · MySyncFiles`;
+  function layout() {
+    statusPage = location.pathname === "/status"; conflictsPage = location.pathname === "/conflicts";
+    for (const id of ["files-nav", "conflicts-nav", "status-nav"]) $(id).removeAttribute("aria-current");
+    $(statusPage ? "status-nav" : conflictsPage ? "conflicts-nav" : "files-nav").setAttribute("aria-current", "page");
+    $("status-panel").hidden = !statusPage;
+    $("search-box").hidden = statusPage || editorPage;
+    $("toolbar-title").hidden = !statusPage;
+    document.title = `${statusPage ? "Statut local" : conflictsPage ? "Conflits" : "Fichiers"} · MySyncFiles`;
+  }
+  layout();
 
   class Failure extends Error { constructor(code) { super(code); this.code = code; } }
   async function bytes(response, limit) {
@@ -93,7 +98,7 @@
   const autoAccess = () => automatic && preference("mysync-auto-access") !== "off";
   const setAutoAccess = enabled => { automatic = enabled; preference("mysync-auto-access", enabled ? "on" : "off"); };
   let upload, uploadDraft, dragDepth = 0, dragCancelled = false;
-  let directory = "", search = "", cursors = [""], pageIndex = 0, next;
+  let directory = "", search = "", conflictSearch = "", cursors = [""], pageIndex = 0, next;
   let displayedQuery, displayedEntries, retryView;
   let selected, selectedButton, menuEntry, menuButton, searchTimer, toastTimer, detailsTimer, folderAction, folderRequest;
   let epoch = 0;
@@ -121,6 +126,13 @@
     $("access-icon").classList.remove("busy-icon");
     $("session-label").textContent = state === "expired" ? "Session expirée" : state === "denied" || state === "disabled" ? "Accès bloqué" : "Accès non vérifié";
     $("session-dot").className = `session-dot${state === "denied" || state === "disabled" ? " blocked" : ""}`;
+  }
+  function panels() {
+    $("access").hidden = statusPage || Boolean(session);
+    $("explorer").hidden = !session || statusPage || conflictsPage || editorPage;
+    $("conflicts-page").hidden = !session || !conflictsPage;
+    $("search").disabled = !session;
+    $("refresh").hidden = !session || statusPage || editorPage;
   }
   function closeMenu(focus = false) {
     menu.hidden = true;
@@ -155,11 +167,10 @@
     $("count").textContent = ""; $("listing-title").textContent = "Tous les fichiers";
     $("listing-title").removeAttribute("title");
     $("listing-message").textContent = ""; $("listing-message").hidden = true;
-    $("search").value = ""; $("search").disabled = true; $("clear-search").hidden = true;
-    $("explorer").hidden = true; $("access").hidden = statusPage;
+    $("search").value = ""; $("clear-search").hidden = true;
+    panels();
     $("logout").hidden = true; $("session-time").textContent = "";
-    $("refresh").hidden = true;
-    directory = ""; search = ""; cursors = [""]; pageIndex = 0; next = undefined;
+    directory = ""; search = ""; conflictSearch = ""; cursors = [""]; pageIndex = 0; next = undefined;
     $("file-verify").disabled = false; $("file-cancel").hidden = true;
     access(state, message);
     if (editorPage && codeEditor) {
@@ -182,27 +193,48 @@
     $("session-dot").className = "session-dot verified";
     $("session-label").textContent = "Appareil reconnu";
     $("logout").hidden = false;
-    if (editorPage) { $("access").hidden = true; $("code-editor").hidden = false; }
-    else if (!statusPage) { $("access").hidden = true; $(conflictsPage ? "conflicts-page" : "explorer").hidden = false; $("search").disabled = false; $("refresh").hidden = false; }
+    panels();
+    if (editorPage) $("code-editor").hidden = false;
   }
   async function openPage() {
     conflicts.refresh();
     if (editorPage) await codeEditor.open();
     else if (!conflictsPage) await load({...currentView(), directory: new URLSearchParams(location.search).get("directory") || ""});
   }
+  // Files, conflicts and status share this document. Switching between them
+  // keeps the displayed view instead of downloading and painting it again.
+  function switchPage() {
+    const before = [statusPage, conflictsPage];
+    layout();
+    if (before[0] === statusPage && before[1] === conflictsPage) return;
+    clearTimeout(searchTimer); clearTimeout(detailsTimer); listingRequest?.abort(); closeMenu();
+    if (!session) { lock(); restore(); return; }
+    panels();
+    $("search").value = conflictsPage ? conflictSearch : retryView ? retryView.search : search;
+    $("clear-search").hidden = !$("search").value;
+    if (conflictsPage) conflicts.refresh(); else conflicts.revisit();
+    if (statusPage) return;
+    load(retryView || currentView());
+    renewSession();
+  }
+  addEventListener("popstate", switchPage);
   async function restore() {
-    if (!autoAccess()) return;
+    if (!autoAccess()) { panels(); return; }
     // The badge only uses a session that already exists: this page never opens one.
     if (statusPage) { conflicts.refresh(); return; }
     const current = epoch;
+    // An open session needs no question: only ask once its absence is known.
+    $("access").hidden = true;
+    const waiting = setTimeout(panels, 2000);
     try {
       const value = await request("/v1/web/files/session");
       if (epoch !== current) return;
       acceptSession(value);
       await openPage();
     } catch (error) {
+      if (epoch === current) panels();
       if (epoch === current && autoAccess() && ["session_expired", "authentication_refused"].includes(error.code)) await verify();
-    }
+    } finally { clearTimeout(waiting); }
   }
   async function prove(base, signal) {
     const challenge = await post(`${base}/challenges`, signal);
@@ -221,7 +253,7 @@
     }
   }
   async function renewSession() {
-    if (!session || renewal || verification || !autoAccess()) return;
+    if (!session || statusPage || renewal || verification || !autoAccess()) return;
     const controller = new AbortController(); renewal = controller;
     const {signal} = controller, current = epoch;
     const renew = async () => {
@@ -375,10 +407,11 @@
     $("search").value = ""; $("clear-search").hidden = true;
     load({directory: path, search: "", pageIndex: 0, cursors: [""]});
   }
-  for (const link of [$("files-nav"), document.querySelector(".brand")]) link.addEventListener("click", event => {
-    if (!statusPage && !editorPage && !conflictsPage && session && event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
-      event.preventDefault(); navigate("");
-    }
+  for (const link of document.querySelectorAll(".brand, #sidebar nav a")) link.addEventListener("click", event => {
+    if (editorPage || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    if (link.pathname !== (statusPage ? "/status" : conflictsPage ? "/conflicts" : "/files")) {
+      event.preventDefault(); history.pushState(null, "", link.pathname); switchPage(); scrollTo(0, 0);
+    } else if (!statusPage && !conflictsPage && session) { event.preventDefault(); navigate(""); }
   });
   function validateEntry(entry) {
     return entry && ["directory", "file"].includes(entry.kind) && typeof entry.path === "string" && entry.path.length > 0 && entry.path.length <= 8192 &&
@@ -395,7 +428,7 @@
     if (!busy) { $("refresh").classList.remove("is-loading"); $("listing-status").textContent = ""; }
   }
   async function load(view = currentView()) {
-    if (!session) return;
+    if (!session || statusPage || conflictsPage) return;
     clearTimeout(detailsTimer);
     listingRequest?.abort(); closeMenu();
     const controller = new AbortController(); listingRequest = controller;
@@ -604,9 +637,10 @@
   document.addEventListener("pointerdown", event => { if (!menu.contains(event.target) && !menuButton?.contains(event.target)) closeMenu(); });
   document.addEventListener("keydown", event => {
     if (event.key !== "Escape") return;
+    const files = !$("explorer").hidden;
     if (!menu.hidden) { closeMenu(true); event.preventDefault(); }
-    else if (!$("details").hidden) { closeDetails(true); event.preventDefault(); }
-    else if (!$("upload-panel").hidden) { closeUpload(true); event.preventDefault(); }
+    else if (files && !$("details").hidden) { closeDetails(true); event.preventDefault(); }
+    else if (files && !$("upload-panel").hidden) { closeUpload(true); event.preventDefault(); }
     else if (matchMedia("(max-width: 760px)").matches && !$("sidebar").hidden) { sidebar(true); $("sidebar-toggle").focus(); }
   });
   addEventListener("resize", () => {
@@ -632,7 +666,7 @@
   $("previous-page").addEventListener("click", () => { if (pageIndex && !listingRequest) load({...currentView(), pageIndex: pageIndex - 1}); });
   const searchChanged = () => {
     if (!session) return;
-    if (conflictsPage) { $("clear-search").hidden = !$("search").value; conflicts.filter($("search").value); return; }
+    if (conflictsPage) { conflictSearch = $("search").value; $("clear-search").hidden = !conflictSearch; conflicts.filter(conflictSearch); return; }
     clearTimeout(detailsTimer);
     clearTimeout(searchTimer); listingRequest?.abort(); closeMenu();
     const view = {directory, search: $("search").value.trim(), pageIndex: 0, cursors: [""]};
@@ -684,7 +718,7 @@
     } finally { if (transfer === controller) transfer = undefined; updateUploadButton(); }
   }
   function canUpload() {
-    return !statusPage && session?.upload_limit === 268435456 && !upload && !transfer &&
+    return !statusPage && !conflictsPage && session?.upload_limit === 268435456 && !upload && !transfer &&
       Boolean(displayedQuery) && !search && !$("search").value.trim() && !listingRequest && !retryView && !document.querySelector(".file-list").inert;
   }
   function updateUploadButton() {
@@ -1141,8 +1175,13 @@
     if (session) { renewSession(); conflicts.revisit(); }
     else if ($("access").dataset.state === "expired") verify();
   });
-  conflicts = window.MySyncConflicts({request, Failure, icon, kindIcon, basename, size, toast, page: conflictsPage,
+  conflicts = window.MySyncConflicts({request, Failure, icon, kindIcon, basename, size, toast, page: () => conflictsPage,
     authorize: authorizeUpload, expired: () => { if (session) lock("expired"); }});
-  if (editorPage) codeEditor = window.MySyncEditor({request, post, Failure, icon});
-  restore();
+  if (!editorPage) { restore(); return; }
+  // Most of the interface's weight, only needed here.
+  const script = document.createElement("script");
+  script.src = $("code-editor").dataset.script;
+  script.addEventListener("load", () => { codeEditor = window.MySyncEditor({request, post, Failure, icon}); restore(); });
+  script.addEventListener("error", () => { panels(); access("initial", "L’éditeur n’a pas pu être chargé. Actualisez la page."); });
+  document.head.append(script);
 })();

@@ -48,7 +48,8 @@ window.MySyncEditor = ({request, post, Failure, icon}) => {
   function controls() {
     $("editor-run").disabled = starting || departing || (!job && (!entry || !ready || Boolean(saveError)));
     $("editor-run").querySelector("span").textContent = job ? "Arrêter" : starting ? "Préparation…" : "Exécuter";
-    $("editor-run").querySelector("use").setAttribute("href", `/atlas-icons.svg#${job ? "stop" : "play"}`);
+    const glyph = $("editor-run").querySelector("use");
+    glyph.setAttribute("href", `${glyph.getAttribute("href").split("#")[0]}#${job ? "stop" : "play"}`);
     input.readOnly = !editAllowed || starting || departing;
     saveStatus();
   }

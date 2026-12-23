@@ -116,7 +116,7 @@ async function run(type,name) {
       await route.fulfill({headers,json:{device_name:"Local impostor",challenge_id:"wrong"}});
     });
     if(mode==="denied")await page.addInitScript(()=>{navigator.permissions.query=async()=>({state:"denied"});});
-    const assets={"/editor":["index.html","text/html"],"/editor.js":["editor.js","text/javascript"],"/conflicts.js":["conflicts.js","text/javascript"],"/editor.css":["editor.css","text/css"],"/files":["index.html","text/html"],"/status":["index.html","text/html"],"/atlas.js":["atlas.js","text/javascript"],"/status.js":["status.js","text/javascript"],"/status.css":["status.css","text/css"],"/atlas-icons.svg":["atlas-icons.svg","image/svg+xml"],"/atlas-brand.png":["atlas-brand.png","image/png"],"/atlas-brand-dark.png":["atlas-brand-dark.png","image/png"]};
+    const assets={"/editor":["index.html","text/html"],"/editor.js":["editor.js","text/javascript"],"/theme.js":["theme.js","text/javascript"],"/conflicts.js":["conflicts.js","text/javascript"],"/editor.css":["editor.css","text/css"],"/files":["index.html","text/html"],"/status":["index.html","text/html"],"/atlas.js":["atlas.js","text/javascript"],"/status.js":["status.js","text/javascript"],"/status.css":["status.css","text/css"],"/atlas-icons.svg":["atlas-icons.svg","image/svg+xml"],"/atlas-brand.png":["atlas-brand.png","image/png"],"/atlas-brand-dark.png":["atlas-brand-dark.png","image/png"]};
     await context.route(`${origin}/**`,async route=>{
       const url=new URL(route.request().url());
       if(assets[url.pathname]) {
@@ -783,6 +783,75 @@ async function run(type,name) {
       await page.waitForFunction(()=>document.querySelectorAll("#rows tr").length===12);
       assert.equal(t.navigations(),1,"the brand link must not reload the document");
       await t.finish("stable navigation, refresh, details and retry after failure");
+    }
+    {
+      const t=await setup({clock:true});const {page}=t;
+      const title=()=>page.locator("#listing-title").textContent();
+      const sameDocument=()=>page.evaluate(()=>window.sameDocument===true);
+      await page.evaluate(()=>{window.sameDocument=true;});
+      await page.getByRole("button",{name:"Projets",exact:true}).dblclick();
+      await page.waitForFunction(()=>document.querySelector("#listing-title").textContent==="Projets");
+      const calls=t.calls();
+      await page.locator("#status-nav").click();
+      assert.equal(new URL(page.url()).pathname,"/status");
+      assert.equal(await page.locator("#status-panel").isVisible(),true);
+      for(const id of ["explorer","access","search-box","refresh"])assert.equal(await page.locator(`#${id}`).isVisible(),false,`${id} is hidden on the status page`);
+      assert.equal(await page.locator("#status-nav").getAttribute("aria-current"),"page");
+      assert.equal(await page.locator("#files-nav").getAttribute("aria-current"),null);
+      assert.equal(await page.title(),"Statut local · MySyncFiles");
+      assert.equal(t.calls(),calls,"the status page lists nothing");
+      // The previous listing is back at once, then refreshed.
+      t.setMode("held");await page.locator("#files-nav").click();
+      assert.equal(new URL(page.url()).pathname,"/files");
+      assert.equal(await title(),"Projets");assert.equal(await page.locator("#rows tr").count(),1);
+      assert.equal(await page.locator("#status-panel").isVisible(),false);
+      // Leaving during a request must not leave the listing busy.
+      await page.goBack();await page.locator("#status-panel").waitFor();
+      t.setMode("normal");t.releaseListings();
+      await page.goForward();await page.locator("#explorer").waitFor();
+      await page.waitForFunction(()=>document.querySelector("#refresh").getAttribute("aria-disabled")==="false");
+      assert.equal(await title(),"Projets");
+      assert.equal(await page.locator("#upload-add").isDisabled(),false);
+      // The status page never renews file access, returning to the files does.
+      await page.locator("#status-nav").click();
+      const proofs=t.proofs.length;await t.advance(31*60*1000);
+      assert.equal(t.proofs.length,proofs);
+      assert.equal(await page.locator("#rows tr").count(),0,"an expired session leaves no private name");
+      assert.equal(await page.locator("#access").isVisible(),false);
+      await page.locator("#files-nav").click();
+      await page.waitForFunction(()=>document.querySelectorAll("#rows tr").length===12);
+      assert.equal(t.proofs.length,proofs+1);
+      await page.locator("#status-nav").click();await page.locator("#logout").click();
+      await page.waitForFunction(()=>document.querySelector("#logout").hidden);
+      await page.locator("#files-nav").click();await page.locator("#access").waitFor();
+      assert.equal(await page.locator("#explorer").isVisible(),false);
+      assert.equal(await sameDocument(),true,"pages never reload the document");
+      await t.finish("files and status switch without reloading");
+    }
+    {
+      const t=await setup({entries:[file("sample.txt")],mode:"upload_wait"});const {page}=t;
+      await choose(page,{name:"pending.txt",mimeType:"text/plain",buffer:Buffer.from("pending")});await send(page);
+      await page.waitForFunction(()=>document.querySelector("#upload-cancel").hidden===false);
+      await page.locator("#status-nav").click();
+      t.setMode("normal");t.releaseUploads();
+      await page.waitForFunction(()=>document.querySelector("#upload-send").textContent==="Fermer");
+      assert.equal(t.uploaded[0].path,"pending.txt","an upload continues on another page");
+      await page.locator("#files-nav").click();
+      await page.getByRole("button",{name:"pending.txt",exact:true}).waitFor();
+      await t.finish("upload across pages");
+    }
+    {
+      // The stored theme differs from the system one and applies before the
+      // deferred scripts; the page never starts with a question either.
+      const t=await setup();const {page}=t;
+      await page.evaluate(()=>localStorage.setItem("mysync-theme","dark"));
+      let release;const held=new Promise(resolve=>{release=resolve;});
+      await page.route(`${origin}/atlas.js`,async route=>{await held;await route.fallback();});
+      await page.reload({waitUntil:"commit"});await page.locator("#sidebar").waitFor({state:"attached"});
+      assert.equal(await page.evaluate(()=>getComputedStyle(document.body).backgroundColor),"rgb(20, 28, 37)");
+      assert.equal(await page.locator("#access").isVisible(),false);
+      release();await page.locator("#rows tr").first().waitFor();
+      await t.finish("theme applied before the first paint");
     }
     for (const viewport of [{width:1920,height:1080},{width:1440,height:900},{width:1100,height:900},{width:768,height:1024},{width:760,height:900},{width:390,height:844},{width:320,height:740}]) {
       const t=await setup({viewport});const {page}=t;

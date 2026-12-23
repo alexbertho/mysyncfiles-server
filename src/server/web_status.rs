@@ -185,6 +185,7 @@ pub(super) fn named_session(
 pub(super) fn router() -> Router<Arc<ServerState>> {
     Router::new()
         .route("/status", get(page))
+        .route("/v1/web/status/session", post(start_session))
         .route("/v1/web/status/challenges", post(create_challenge))
         .route("/v1/web/status/challenges/{id}", get(read_challenge))
 }
@@ -243,7 +244,10 @@ pub(super) async fn middleware(
         Err(_) => error(StatusCode::REQUEST_TIMEOUT, "status_timeout").into_response(),
     };
     let headers = response.headers_mut();
-    headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    // Only versioned public assets choose to be cached.
+    headers
+        .entry(header::CACHE_CONTROL)
+        .or_insert("no-store".parse().unwrap());
     headers.insert("x-content-type-options", "nosniff".parse().unwrap());
     headers.insert("referrer-policy", "no-referrer".parse().unwrap());
     let csp = if pdf
@@ -265,6 +269,29 @@ async fn page(
 ) -> Result<Response, ApiError> {
     let html = web_assets::read(&state, "index.html").await?;
     page_response(&state, &headers, COOKIE, SESSION_SECONDS, html)
+}
+
+/// The status view can be opened without loading its page.
+async fn start_session(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    open_session(&state, &headers, COOKIE, SESSION_SECONDS)
+}
+
+/// Keeps a valid anonymous session, or opens one, for a request of the page.
+pub(super) fn open_session(
+    state: &ServerState,
+    headers: &HeaderMap,
+    cookie_name: &str,
+    cookie_seconds: i64,
+) -> Result<Response, ApiError> {
+    browser_request(headers, &public_origin(state)?, true)?;
+    let mut response = page_response(state, headers, cookie_name, cookie_seconds, "{}")?;
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+    Ok(response)
 }
 
 pub(super) fn page_response(
@@ -659,6 +686,28 @@ mod tests {
                 },
             }
         }
+    }
+
+    #[tokio::test]
+    async fn status_session_opens_without_its_page_and_keeps_a_valid_one() -> Result<()> {
+        let f = Fixture::new()?;
+        let start = |headers: &HeaderMap| start_session(State(f.state.clone()), headers.clone());
+        let mut headers = f.browser().await?;
+        let kept = start(&headers).await.map_err(|e| anyhow::anyhow!(e.1))?;
+        assert!(!kept.headers().contains_key(header::SET_COOKIE));
+        headers.remove(header::COOKIE);
+        assert!(f.challenge(&headers, None).await.is_err());
+        let opened = start(&headers).await.map_err(|e| anyhow::anyhow!(e.1))?;
+        let cookie = opened.headers()[header::SET_COOKIE].to_str()?;
+        assert!(cookie.starts_with(COOKIE) && cookie.contains("Max-Age=300"));
+        headers.insert(header::COOKIE, cookie.split(';').next().unwrap().parse()?);
+        f.challenge(&headers, None).await?;
+        for name in ["origin", "x-mysync-web"] {
+            let mut foreign = headers.clone();
+            foreign.remove(name);
+            assert_eq!(start(&foreign).await.unwrap_err().0, StatusCode::FORBIDDEN);
+        }
+        Ok(())
     }
 
     #[tokio::test]
